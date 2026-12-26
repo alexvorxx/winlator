@@ -13,6 +13,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -219,6 +220,28 @@ public class ContentsManager {
             if (!isSubPath(imagefsPath, realPath) || isSubPath(ContentsManager.getContentDir(context).getAbsolutePath(), realPath) || realPath.contains("dosdevices")) {
                 callback.onFailed(InstallFailedReason.ERROR_UNTRUSTPROFILE, null);
                 return;
+            }
+
+            if (profile.type == ContentProfile.ContentType.CONTENT_TYPE_BOX64) {
+                if (tmpFile.toString().contains("box64")) {
+                    Thread t = new Thread(new Runnable(){
+                        @Override
+                        public void run() {
+                            try {
+                                Process process =
+                                        Runtime.getRuntime().exec(context.getApplicationInfo().nativeLibraryDir +
+                                                "/libpatchelf.so --set-interpreter " + imagefsPath +
+                                                "/usr/lib/ld-linux-aarch64.so.1 " + tmpFile);
+                                process.waitFor();
+                                android.util.Log.v("ContentsManager", "Box64 patched");
+                            } catch (IOException | InterruptedException e)
+                            {
+                                e.printStackTrace();
+                            }
+                        }
+                    });
+                    t.start();
+                }
             }
         }
 

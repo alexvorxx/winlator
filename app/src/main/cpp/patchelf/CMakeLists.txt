@@ -6,7 +6,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2")
 
 include_directories(src)
 
-add_library(patchelf SHARED
-            src/patchelf.cc)
+add_executable(libpatchelf.so
+        src/patchelf.cc)
 
-target_link_libraries(patchelf)
+target_link_libraries(libpatchelf.so)
