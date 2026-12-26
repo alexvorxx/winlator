@@ -40,6 +40,7 @@ public class EnvVarsView extends FrameLayout {
         {"BOX64_MMAP32", "CHECKBOX", "0", "1"},
         {"BOX64_DYNAREC_WEAKBARRIER", "SELECT", "0", "1", "2"},
         {"WINE_DISABLE_FULLSCREEN_HACK", "CHECKBOX", "0", "1"},
+        {"VKD3D_SHADER_MODEL", "SELECT", "6_6", "6_5", "6_4", "6_3", "6_2", "6_1", "6_0", "5_1"},
         {"DXVK_CONFIG_FILE", "SELECT", "dxvk.conf"},
     };
     private final LinearLayout container;
