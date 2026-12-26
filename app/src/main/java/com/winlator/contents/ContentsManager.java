@@ -22,6 +22,7 @@ import java.util.Map;
 
 public class ContentsManager {
     public static final String PROFILE_NAME = "profile.json";
+    public static final String MANIFEST_NAME = "manifest.json";
     public static final String REMOTE_PROFILES_URL = "https://raw.githubusercontent.com/longjunyu2/winlator/main/content/metadata.json";
     public static final String[] TURNIP_TRUST_FILES = {"${libdir}/libvulkan_freedreno.so", "${libdir}/libvulkan.so.1",
             "${sharedir}/vulkan/icd.d/freedreno_icd.aarch64.json", "${libdir}/libGL.so.1", "${libdir}/libglapi.so.0"};
@@ -88,6 +89,38 @@ public class ContentsManager {
         void onSucceed(ContentProfile profile);
     }
 
+    private static File getProfileFile(File dir) {
+        File profile = new File(dir, PROFILE_NAME);
+        if (profile.exists() && profile.isFile()) return profile;
+
+        File manifest = new File(dir, MANIFEST_NAME);
+        if (manifest.exists() && manifest.isFile()) return manifest;
+
+        return null;
+    }
+
+    private static String normalizeTarget(String target) {
+        if (target == null) return null;
+        String t = target.trim();
+
+        if (t.startsWith("/usr/local/bin/")) {
+            return "${localbin}/" + t.substring("/usr/local/bin/".length());
+        }
+        if (t.equals("/usr/local/bin")) {
+            return "${localbin}";
+        }
+        if (t.startsWith("/usr/bin/")) {
+            return "${system}/bin/" + t.substring("/usr/bin/".length());
+        }
+        if (t.startsWith("/usr/lib/")) {
+            return "${system}/lib/" + t.substring("/usr/lib/".length());
+        }
+        if (t.startsWith("/usr/share/")) {
+            return "${system}/share/" + t.substring("/usr/share/".length());
+        }
+        return t;
+    }
+
     public void setRemoteProfiles(String json) {
         try {
             remoteProfiles = new ArrayList<>();
@@ -121,11 +154,10 @@ public class ContentsManager {
             File[] fileList = typeFile.listFiles();
             if (fileList != null) {
                 for (File file : fileList) {
-                    File proFile = new File(file, PROFILE_NAME);
-                    if (proFile.exists() && proFile.isFile()) {
+                    File proFile = getProfileFile(file);
+                    if (proFile != null) {
                         ContentProfile profile = readProfile(proFile);
-                        if (profile != null)
-                            profiles.add(profile);
+                        if (profile != null) profiles.add(profile);
                     }
                 }
             }
@@ -163,8 +195,8 @@ public class ContentsManager {
             return;
         }
 
-        File proFile = new File(file, PROFILE_NAME);
-        if (!proFile.exists()) {
+        File proFile = getProfileFile(file);
+        if (proFile == null) {
             callback.onFailed(InstallFailedReason.ERROR_NOPROFILE, null);
             return;
         }
@@ -238,7 +270,7 @@ public class ContentsManager {
                 JSONObject contentFileJSONObject = fileJSONArray.getJSONObject(i);
                 ContentProfile.ContentFile contentFile = new ContentProfile.ContentFile();
                 contentFile.source = contentFileJSONObject.getString(ContentProfile.MARK_FILE_SOURCE);
-                contentFile.target = contentFileJSONObject.getString(ContentProfile.MARK_FILE_TARGET);
+                contentFile.target = normalizeTarget(contentFileJSONObject.getString(ContentProfile.MARK_FILE_TARGET));
                 fileList.add(contentFile);
             }
             if (typeName.equals(ContentProfile.ContentType.CONTENT_TYPE_WINE.toString())) {
