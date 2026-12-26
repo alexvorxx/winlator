@@ -6,8 +6,10 @@
 #include "vulkan_wrapper.h"
 
 #if ENABLE_VALIDATION_LAYER
-static const char* validationLayers[] = {"VK_LAYER_GOOGLE_threading",  "VK_LAYER_LUNARG_parameter_validation", "VK_LAYER_LUNARG_object_tracker", "VK_LAYER_LUNARG_core_validation", "VK_LAYER_KHRONOS_validation", "VK_LAYER_GOOGLE_unique_objects"};
+static const char* validationLayers[] = {"VK_LAYER_KHRONOS_validation"};
 #endif
+
+#define MAKE_ENGINE_VERSION(x, y, z) (((x) << 22) | ((y) << 12) | (z))
 
 typedef struct DeviceMemoryInfo {
     VkMemoryType* memoryTypes;
@@ -35,5 +37,10 @@ extern void checkImageFormatProperties(VkFormat format, VkImageType type, VkImag
 extern void checkDeviceProperties(VkContext* context, VkPhysicalDeviceProperties* properties, void* pNext);
 extern void checkDeviceFeatures(VkPhysicalDeviceFeatures* features, void* pNext);
 extern void destroyVkObject(VkObjectType type, VkDevice device, void* handle);
+
+#define VK_ENGINE_ID_UNKNOWN 0
+#define VK_ENGINE_ID_DXVK 1
+#define VK_ENGINE_ID_VKD3D 2
+#define VK_ENGINE_ID_ZINK 3
 
 #endif

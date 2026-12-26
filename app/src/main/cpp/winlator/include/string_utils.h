@@ -184,7 +184,7 @@ static inline char* strwrd(char* haystack, char* needle, char** endPtr) {
     char* result = NULL;
     if (endPtr) *endPtr = NULL;
 
-    while (*chr && !result) {
+    while (1) {
         if (isalnum(*chr) || *chr == '_') {
             if (start == -1) start = chr - haystack;
         }
@@ -199,13 +199,44 @@ static inline char* strwrd(char* haystack, char* needle, char** endPtr) {
             if (found) {
                 if (endPtr) *endPtr = chr;
                 result = word;
+                break;
             }
             start = -1;
         }
+
+        if (!*chr) break;
         chr++;
     }
 
     return result;
+}
+
+static inline char* stristr(char* haystack, char* needle) {
+    char first = tolower(*needle);
+    char* chr = haystack;
+    int len = strlen(needle);
+
+    while (*chr) {
+        if (tolower(*chr) != first) {
+            while (*(++chr) && tolower(*chr) != first);
+        }
+
+        if (*chr) {
+            char* pi = chr + 1;
+            char* pj = needle + 1;
+            int n = 1;
+            while (*pi && *pj) {
+                if (tolower(*pi) == tolower(*pj)) n++;
+                pi++;
+                pj++;
+            }
+            if (n == len) return chr;
+        }
+        else break;
+        chr++;
+    }
+
+    return NULL;
 }
 
 static inline char* str_replace(char* search, char* replace, char* subject) {
@@ -233,6 +264,17 @@ static inline char* substr_replace(char* replace, int start, int end, char* subj
     memcpy(prefix, subject, start);
     prefix[start] = '\0';
     return strjoin(0, 3, prefix, replace, subject + end);
+}
+
+static inline char* strwrd_replace(char* search, char* replace, char* subject) {
+    char* start;
+    char* end;
+    char* old;
+    while ((start = strwrd(subject, search, &end))) {
+        subject = substr_replace(replace, start - subject, end - subject, old = subject);
+        free(old);
+    }
+    return subject;
 }
 
 static inline char* substr(char* string, int offset, int length) {

@@ -18,7 +18,7 @@
     <string-array name="graphics_driver_entries">
         <item>Turnip</item>
         <item>VirGL</item>
-        <item>Vortek-2.1</item>
+        <item>Vortek-3.0</item>
         <item>Gladio-1.0</item>
         <item>Freedreno-26.0.0</item>
         <item>LLVMPipe-26.0.0</item>
@@ -103,7 +103,7 @@
         <item>4096 MB</item>
         <item>8192 MB</item>
         <item>16384 MB</item>
-        <item>0 (No limit)</item>
+        <item>@string/zero_no_limit</item>
     </string-array>
     <string-array name="image_cache_size_entries">
         <item>64 MB</item>
@@ -111,6 +111,13 @@
         <item>256 MB</item>
         <item>512 MB</item>
         <item>1024 MB</item>
+    </string-array>
+    <string-array name="max_framerate_entries">
+        <item>@string/zero_no_limit</item>
+        <item>24</item>
+        <item>30</item>
+        <item>60</item>
+        <item>120</item>
     </string-array>
     <string-array name="resource_memory_type_entries">
         <item>Auto</item>

@@ -28,61 +28,52 @@ static void getWindowSize(JMethods* jmethods, int windowId, short* outWidth, sho
     (*jmethods->env)->ReleaseShortArrayElements(jmethods->env, windowSize, windowSizePtr, JNI_ABORT);
 }
 
-static void createDisplayBuffers(GLContext* context) {
-    for (int i = 0; i < ARRAY_SIZE(currentRenderer->displayBuffers); i++) {
-        currentRenderer->displayBuffers[i] = GLFramebuffer_create();
-        GLFramebuffer_bind(GL_FRAMEBUFFER, currentRenderer->displayBuffers[i]);
-        GLFramebuffer_setAttachment(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, context->displayBufAttachments[i].texture, 0);
-        GLFramebuffer_setAttachment(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, context->displayBufAttachments[i].renderbuffer, 0);
+static void createDisplayBuffer(GLContext* context) {
+    currentRenderer->displayBuffer = GLFramebuffer_create();
+    GLFramebuffer_bind(GL_FRAMEBUFFER, currentRenderer->displayBuffer);
+    GLFramebuffer_setAttachment(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, context->displayBufAttachment.texture, 0);
+    GLFramebuffer_setAttachment(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, context->displayBufAttachment.renderbuffer, 0);
+}
+
+static void destroyDisplayBuffer() {
+    if (currentRenderer && currentRenderer->displayBuffer > 0) {
+        GLFramebuffer_delete(currentRenderer->displayBuffer);
+        currentRenderer->displayBuffer = 0;
     }
 }
 
-static void destroyDisplayBuffers() {
-    if (!currentRenderer) return;
-    for (int i = 0; i < ARRAY_SIZE(currentRenderer->displayBuffers); i++) {
-        if (currentRenderer->displayBuffers[i] > 0) {
-            GLFramebuffer_delete(currentRenderer->displayBuffers[i]);
-            currentRenderer->displayBuffers[i] = 0;
-        }
-    }
-}
-
-static void createDisplayBufAttachments(GLContext* context) {
+static void createDisplayBufAttachment(GLContext* context) {
     short width = currentRenderer->displaySize[0];
     short height = currentRenderer->displaySize[1];
 
-    for (int i = 0; i < ARRAY_SIZE(context->displayBufAttachments); i++) {
-        if (context->displayBufAttachments[i].texture == 0) {
-            glGenTextures(1, &context->displayBufAttachments[i].texture);
-            glBindTexture(GL_TEXTURE_2D, context->displayBufAttachments[i].texture);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-            glBindTexture(GL_TEXTURE_2D, 0);
-        }
+    if (context->displayBufAttachment.texture == 0) {
+        glGenTextures(1, &context->displayBufAttachment.texture);
+        glBindTexture(GL_TEXTURE_2D, context->displayBufAttachment.texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, PREFERRED_FRAMEBUFFER_FORMAT, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
 
-        if (context->displayBufAttachments[i].renderbuffer == 0) {
-            glGenRenderbuffers(1, &context->displayBufAttachments[i].renderbuffer);
-            glBindRenderbuffer(GL_RENDERBUFFER, context->displayBufAttachments[i].renderbuffer);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
-            glBindRenderbuffer(GL_RENDERBUFFER, 0);
-        }
+    if (context->displayBufAttachment.renderbuffer == 0) {
+        glGenRenderbuffers(1, &context->displayBufAttachment.renderbuffer);
+        glBindRenderbuffer(GL_RENDERBUFFER, context->displayBufAttachment.renderbuffer);
+        glRenderbufferStorage(GL_RENDERBUFFER, PREFERRED_RENDERBUFFER_FORMAT, width, height);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
     }
 }
 
-static void destroyDisplayBufAttachments(GLContext* context) {
-    for (int i = 0; i < ARRAY_SIZE(context->displayBufAttachments); i++) {
-        if (context->displayBufAttachments[i].texture > 0) {
-            glDeleteTextures(1, &context->displayBufAttachments[i].texture);
-            context->displayBufAttachments[i].texture = 0;
-        }
+static void destroyDisplayBufAttachment(GLContext* context) {
+    if (context->displayBufAttachment.texture > 0) {
+        glDeleteTextures(1, &context->displayBufAttachment.texture);
+        context->displayBufAttachment.texture = 0;
+    }
 
-        if (context->displayBufAttachments[i].renderbuffer > 0) {
-            glDeleteRenderbuffers(1, &context->displayBufAttachments[i].renderbuffer);
-            context->displayBufAttachments[i].renderbuffer = 0;
-        }
+    if (context->displayBufAttachment.renderbuffer > 0) {
+        glDeleteRenderbuffers(1, &context->displayBufAttachment.renderbuffer);
+        context->displayBufAttachment.renderbuffer = 0;
     }
 }
 
@@ -90,55 +81,67 @@ static void setCurrentRenderWindow(GLContext* context, int windowId) {
     if (windowId == 0) return;
     JMethods* jmethods = &context->jmethods;
     (*jmethods->env)->CallVoidMethod(jmethods->env, jmethods->obj, jmethods->clearWindowContent, windowId);
-
-    bool hasDisplayBuffers = currentRenderer->displayBuffers[0] > 0 && currentRenderer->displayBuffers[1] > 0;
-    if (hasDisplayBuffers) return;
+    if (currentRenderer->displayBuffer > 0) return;
 
     short width;
     short height;
-    getWindowSize(&context->jmethods, windowId, &width, &height);
+    getWindowSize(jmethods, windowId, &width, &height);
     if (width == 0 || height == 0) return;
 
     bool resized = currentRenderer->displaySize[0] != width || currentRenderer->displaySize[1] != height;
+    context->currentWindowId = windowId;
+
     currentRenderer->displaySize[0] = width;
     currentRenderer->displaySize[1] = height;
 
-    if (resized) destroyDisplayBufAttachments(context);
-    createDisplayBufAttachments(context);
-    createDisplayBuffers(context);
+    if (resized) destroyDisplayBufAttachment(context);
+    createDisplayBufAttachment(context);
+    createDisplayBuffer(context);
 
     ARRAYS_FILL(currentRenderer->clientState.framebuffer, MAX_FRAMEBUFFER_TARGETS, 0);
     GLRenderer_setDrawBuffer(currentRenderer, GL_BACK);
 
-    GLTexture* texture = currentRenderer->clientState.texture[indexOfGLTarget(GL_TEXTURE_2D)];
+    GLTexture* texture = GLTexture_getBound(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, texture ? texture->id : 0);
 
     glViewport(0, 0, width, height);
     glScissor(0, 0, width, height);
-    currentRenderer->swapBuffers = true;
 }
 
 static void swapDisplayBuffers(GLContext* context, int drawableId) {
     GLuint framebuffer = currentRenderer->clientState.framebuffer[indexOfGLTarget(GL_FRAMEBUFFER)];
     GLuint drawFramebuffer = currentRenderer->clientState.framebuffer[indexOfGLTarget(GL_DRAW_FRAMEBUFFER)];
+    GLuint readFramebuffer = currentRenderer->clientState.framebuffer[indexOfGLTarget(GL_READ_FRAMEBUFFER)];
     if (framebuffer != drawFramebuffer) GLFramebuffer_bind(GL_FRAMEBUFFER, drawFramebuffer);
+
+    GLuint displayBuffer = currentRenderer->displayBuffer;
+    bool readSourceOverridden = displayBuffer > 0 && readFramebuffer != displayBuffer;
+    if (readSourceOverridden) GLFramebuffer_bind(GL_READ_FRAMEBUFFER, displayBuffer);
 
     JMethods* jmethods = &context->jmethods;
     bool result = (*jmethods->env)->CallBooleanMethod(jmethods->env, jmethods->obj, jmethods->updateWindowContent, drawableId, currentRenderer->displaySize[0], currentRenderer->displaySize[1], JNI_TRUE);
     if (result) {
-        if (currentRenderer->swapBuffers) {
-            SWAP(currentRenderer->displayBuffers[0], currentRenderer->displayBuffers[1], GLuint);
-            GLRenderer_setDrawBuffer(currentRenderer, GL_BACK);
-        }
-
-        GLTexture* texture = currentRenderer->clientState.texture[indexOfGLTarget(GL_TEXTURE_2D)];
+        GLTexture* texture = GLTexture_getBound(GL_TEXTURE_2D);
         glBindTexture(GL_TEXTURE_2D, texture ? texture->id : 0);
+        if (readSourceOverridden) GLFramebuffer_bind(GL_READ_FRAMEBUFFER, readFramebuffer);
     }
     else {
-        destroyDisplayBuffers();
-        destroyDisplayBufAttachments(context);
+        destroyDisplayBuffer();
+        destroyDisplayBufAttachment(context);
         setCurrentRenderWindow(context, drawableId);
     }
+}
+
+void presentIfFrontBufferBound(GLContext* context) {
+    if (!currentRenderer || currentRenderer->displayBuffer == 0 || context->currentWindowId == 0) return;
+
+    GLuint drawFramebuffer = currentRenderer->clientState.framebuffer[indexOfGLTarget(GL_DRAW_FRAMEBUFFER)];
+    if (drawFramebuffer != currentRenderer->displayBuffer) return;
+
+    uint64_t now = nanoTime();
+    if (context->lastPresentNs != 0 && now - context->lastPresentNs < 6000000ull) return;
+    context->lastPresentNs = now;
+    swapDisplayBuffers(context, context->currentWindowId);
 }
 
 static bool isCanDrawImmediate(short requestCode) {
@@ -178,7 +181,7 @@ static void* requestHandlerThread(void* param) {
                 GLXContext* glxContext = (GLXContext*)(*jmethods->env)->CallLongMethod(jmethods->env, jmethods->obj, jmethods->getGLXContextPtr, context->clientFd, contextId);
 
                 if (glxContext && context->glxContext != glxContext) {
-                    destroyDisplayBuffers();
+                    destroyDisplayBuffer();
                     eglMakeCurrent(eglGetDisplay(EGL_DEFAULT_DISPLAY), EGL_NO_SURFACE, EGL_NO_SURFACE, glxContext->eglContext);
                     context->glxContext = glxContext;
                     currentRenderer = &glxContext->renderer;
@@ -218,8 +221,8 @@ static void* requestHandlerThread(void* param) {
 #endif
     }
 
-    destroyDisplayBuffers();
-    destroyDisplayBufAttachments(context);
+    destroyDisplayBuffer();
+    destroyDisplayBufAttachment(context);
     if (context->glxContext) {
         eglMakeCurrent(eglGetDisplay(EGL_DEFAULT_DISPLAY), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         context->glxContext = NULL;
@@ -350,7 +353,7 @@ static void internalReadVertexArrayElement(GLContext* context, int arrayIdx, int
     for (int i = 0; i < vertexAttrib->size; i++) dstValues[i] = arrayIdx == COLOR_ARRAY_INDEX ? (float)values[i] / divVal : (float)values[i]
 
     GLClientState* clientState = &currentRenderer->clientState;
-    if (!clientState->vao->attribs[arrayIdx].state) {
+    if (!clientState->vao->attribs[arrayIdx].enabled) {
         if (constValue && dstBuffer->position > 0) {
             if (arrayIdx == NORMAL_ARRAY_INDEX) {
                 ArrayBuffer_putBytes(dstBuffer, constValue, 3 * sizeof(float));
@@ -370,14 +373,24 @@ static void internalReadVertexArrayElement(GLContext* context, int arrayIdx, int
     dstBuffer->position++;
 
     void* srcValues;
+    short stride = vertexAttrib->stride > 0 ? vertexAttrib->stride : (vertexAttrib->size * sizeofGLType(vertexAttrib->type));
     if (vertexAttrib->pointer) {
-        srcValues = vertexAttrib->pointer + (elementIdx - clientState->indexStart) * vertexAttrib->stride;
+        srcValues = vertexAttrib->pointer + (elementIdx - clientState->indexStart) * stride;
     }
-    else srcValues = ArrayBuffer_getBytes(&context->inputBuffer, vertexAttrib->stride);
+    else srcValues = ArrayBuffer_getBytes(&context->inputBuffer, stride);
 
     switch (vertexAttrib->type) {
         case GL_FLOAT: {
             memcpy(dstValues, srcValues, vertexAttrib->size * sizeof(float));
+            break;
+        }
+        case GL_HALF_FLOAT: {
+            const GLhalf* values = srcValues;
+            _Float16 value;
+            for (int i = 0; i < vertexAttrib->size; i++) {
+                memcpy(&value, &values[i], sizeof(value));
+                dstValues[i] = (float)value;
+            }
             break;
         }
         case GL_BYTE: {
@@ -430,9 +443,11 @@ void readCommandBuffer(GLContext* context) {
     clientState->indexStart = indexStart;
     if (indexCount > 0) {
         for (int i = 0; i < clientState->vao->maxEnabledAttribs; i++) {
-            if (clientState->vao->attribs[i].state) {
-                clientState->vao->attribs[i].pointer = context->inputBuffer.buffer + context->inputBuffer.position;
-                context->inputBuffer.position += indexCount * clientState->vao->attribs[i].stride;
+            GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[i];
+            if (vertexAttrib->enabled) {
+                short stride = vertexAttrib->stride > 0 ? vertexAttrib->stride : (vertexAttrib->size * sizeofGLType(vertexAttrib->type));
+                vertexAttrib->pointer = context->inputBuffer.buffer + context->inputBuffer.position;
+                context->inputBuffer.position += indexCount * stride;
             }
         }
     }
@@ -452,7 +467,7 @@ void readCommandBuffer(GLContext* context) {
     GLRenderer_endImmediate(currentRenderer);
 
     for (int i = 0; i < clientState->vao->maxEnabledAttribs; i++) {
-        if (clientState->vao->attribs[i].state) clientState->vao->attribs[i].pointer = NULL;
+        if (clientState->vao->attribs[i].enabled) clientState->vao->attribs[i].pointer = NULL;
     }
     clientState->indexStart = 0;
 }
@@ -477,7 +492,7 @@ void readVertexArrayElement(GLContext* context, int arrayIdx, int elementIdx) {
     }
 }
 
-bool readUnboundVertexArrays(GLContext* context, GLenum drawMode, int drawCount, void** outIndices, GLenum indexType) {
+void prepareVertexAttribsForDraw(GLContext* context, GLsizei drawCount, void** outIndices, GLenum indexType, GLint basevertex) {
     if (indexType != GL_NONE) {
         if (GLBuffer_getBound(GL_ELEMENT_ARRAY_BUFFER)) {
             *outIndices = (void*)(uint64_t)ArrayBuffer_getInt(&context->inputBuffer);
@@ -485,60 +500,56 @@ bool readUnboundVertexArrays(GLContext* context, GLenum drawMode, int drawCount,
         else *outIndices = ArrayBuffer_getBytes(&context->inputBuffer, drawCount * sizeofGLType(indexType));
     }
 
-    if (ArrayBuffer_available(&context->inputBuffer) == 0) return false;
-    bool meshCreated = false;
-
     GLClientState* clientState = &currentRenderer->clientState;
-    for (int i = 0, j; i < clientState->vao->maxEnabledAttribs; i++) {
-        bool legacyEnabledWithProgram = clientState->vao->attribs[i].state == VERTEX_ATTRIB_LEGACY_ENABLED && clientState->program;
-        if (clientState->vao->attribs[i].state == VERTEX_ATTRIB_ENABLED || legacyEnabledWithProgram) {
-            GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[i];
-            int size = MIN(4, vertexAttrib->size);
+    if (!clientState->needsPrepareVertexAttribsForDraw) return;
 
+    GLuint range[2] = {0};
+    for (int i = 0; i < clientState->vao->maxEnabledAttribs; i++) {
+        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[i];
+        if (!vertexAttrib->enabled) continue;
+
+        void* pointer = vertexAttrib->pointer;
+        if (!vertexAttrib->boundBuffer) {
             int byteCount = ArrayBuffer_getInt(&context->inputBuffer);
-            void* pointer = ArrayBuffer_getBytes(&context->inputBuffer, byteCount);
-
-            GLBuffer* oldArrayBuffer = NULL;
-            if (vertexAttrib->size == GL_BGRA) {
-                uint64_t offset = (uint64_t)vertexAttrib->pointer;
-                swapPixelsRedBlue(pointer + offset, vertexAttrib->stride, byteCount - offset);
-                oldArrayBuffer = clientState->vao->buffer[indexOfGLTarget(GL_ARRAY_BUFFER)];
-                if (clientState->vao->bgraBuffer == 0) glGenBuffers(1, &clientState->vao->bgraBuffer);
-                glBindBuffer(GL_ARRAY_BUFFER, clientState->vao->bgraBuffer);
-                glBufferData(GL_ARRAY_BUFFER, byteCount, pointer, GL_DYNAMIC_DRAW);
-                pointer = vertexAttrib->pointer;
-            }
-
-            int location = i;
-            if (legacyEnabledWithProgram) {
-                location = currentRenderer->clientState.program->location.attributes[i];
-                GLRenderer_enableVertexAttribute(currentRenderer, location);
-            }
-
-            glVertexAttribPointer(location, size, vertexAttrib->type, vertexAttrib->normalized, vertexAttrib->stride, pointer);
-            if (oldArrayBuffer) glBindBuffer(GL_ARRAY_BUFFER, oldArrayBuffer->id);
+            pointer = ArrayBuffer_getBytes(&context->inputBuffer, byteCount);
         }
-        else if (clientState->vao->attribs[i].state == VERTEX_ATTRIB_LEGACY_ENABLED) {
-            if (!meshCreated) {
-                GLRenderer_beginImmediate(currentRenderer, drawMode);
-                meshCreated = true;
-            }
 
-            for (j = 0; j < drawCount; j++) {
-                readVertexArrayElement(context, i, -1);
-                if (i == POSITION_ARRAY_INDEX) {
-                    GLRenderer_addArrayElement(currentRenderer, currentRenderer->geometry.vertices.position-1);
-                }
-            }
+        int location = i;
+        if (clientState->program) {
+            bool isLegacy = i < GENERIC_VERTEX_ARRAY_INDEX;
+            location = isLegacy ? clientState->program->location.attributes[i] : i-GENERIC_VERTEX_ARRAY_INDEX;
         }
+        else if (currentRenderer->activeMaterial) {
+            location = currentRenderer->activeMaterial->location.attributes[i];
+        }
+        if (location == -1) continue;
+
+        GLBuffer* oldArrayBuffer = GLBuffer_getBound(GL_ARRAY_BUFFER);
+        int size = MIN(4, vertexAttrib->size);
+
+        if (vertexAttrib->size == GL_BGRA && vertexAttrib->boundBuffer) {
+            int drawStart = basevertex;
+            if (!currentRenderer->colorSwap) currentRenderer->colorSwap = GLColorSwap_create();
+            if (indexType != GL_NONE) {
+                GLBuffer* elementArrayBuffer = GLBuffer_getBound(GL_ELEMENT_ARRAY_BUFFER);
+                const void* indices = elementArrayBuffer ? elementArrayBuffer->mappedData + (uint64_t)*outIndices : *outIndices;
+                if (range[1] == 0) getDrawIndicesRange(indices, drawCount, indexType, basevertex, range);
+                drawStart = range[0];
+                drawCount = (range[1] - range[0]) + 1;
+            }
+            GLColorSwap_run(currentRenderer->colorSwap, vertexAttrib->boundBuffer, vertexAttrib->stride, (uint64_t)pointer, drawStart, drawCount);
+        }
+        else glBindBuffer(GL_ARRAY_BUFFER, vertexAttrib->boundBuffer);
+
+        GLRenderer_enableVertexAttribute(currentRenderer, location);
+        glVertexAttribPointer(location, size, vertexAttrib->type, vertexAttrib->normalized, vertexAttrib->stride, pointer);
+        glBindBuffer(GL_ARRAY_BUFFER, oldArrayBuffer ? oldArrayBuffer->id : 0);
     }
-    if (meshCreated) GLRenderer_endImmediate(currentRenderer);
-    return meshCreated;
 }
 
 const char* getGLExtensions(int* outNumExtensions) {
     static int numExtensions = 0;
-    static const char* extensionNames = "GL_EXT_abgr GL_ARB_shadow GL_ARB_window_pos GL_EXT_packed_pixels GL_ARB_vertex_buffer_object GL_ARB_vertex_array_object GL_ARB_texture_border_clamp GL_ARB_texture_env_add GL_EXT_texture_env_add GL_EXT_draw_range_elements GL_EXT_bgra GL_ARB_texture_compression GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_dxt1 GL_EXT_texture_compression_dxt3 GL_EXT_texture_compression_dxt5 GL_ARB_point_parameters GL_EXT_point_parameters GL_EXT_texture_edge_clamp GL_EXT_multi_draw_arrays GL_ARB_multisample GL_EXT_polygon_offset GL_ARB_draw_elements_base_vertex GL_ARB_texture_rectangle GL_EXT_vertex_array GL_ARB_vertex_array_bgra GL_ARB_texture_non_power_of_two GL_EXT_blend_color GL_EXT_blend_minmax GL_EXT_blend_equation_separate GL_EXT_blend_func_separate GL_EXT_blend_subtract GL_EXT_texture_filter_anisotropic GL_ARB_texture_mirrored_repeat GL_ARB_point_sprite GL_ARB_texture_cube_map GL_EXT_texture_cube_map GL_EXT_texture_rg GL_ARB_texture_rg GL_EXT_texture_float GL_ARB_texture_float GL_EXT_texture_half_float GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_EXT_depth_texture GL_ARB_depth_texture GL_ARB_depth_clamp GL_ARB_ES2_compatibility GL_ARB_fragment_shader GL_ARB_vertex_shader GL_ARB_shading_language_100 GL_ARB_draw_instanced GL_EXT_draw_instanced GL_ARB_instanced_arrays GL_EXT_instanced_arrays GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_EXT_packed_depth_stencil GL_EXT_framebuffer_blit GL_ARB_draw_buffers GL_ARB_internalformat_query GL_ARB_internalformat_query2 GL_ARB_map_buffer_range GL_ARB_draw_buffers_blend GL_ARB_multitexture GL_ARB_texture_env_combine GL_EXT_texture_env_combine GL_ARB_texture_env_dot3 GL_EXT_texture_env_dot3 GL_ARB_shader_objects GL_ARB_vertex_program GL_ARB_fragment_program GL_ARB_buffer_storage GL_EXT_buffer_storage GL_ARB_sync GL_ARB_sampler_objects GL_ARB_texture_multisample GL_ARB_color_buffer_float GL_ARB_occlusion_query GL_ARB_occlusion_query2 GL_EXT_direct_state_access GL_ARB_uniform_buffer_object GL_ARB_timer_query GL_EXT_timer_query GL_ARB_texture_swizzle GL_ARB_copy_buffer GL_ARB_depth_buffer_float GL_ARB_sample_shading GL_ARB_tessellation_shader GL_ARB_derivative_control GL_ARB_compute_shader";
+    static const char* extensionNames = "GL_EXT_abgr GL_ARB_shadow GL_ARB_window_pos GL_EXT_packed_pixels GL_ARB_vertex_buffer_object GL_ARB_vertex_array_object GL_ARB_texture_border_clamp GL_ARB_texture_env_add GL_EXT_texture_env_add GL_EXT_draw_range_elements GL_EXT_bgra GL_ARB_texture_compression GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_dxt1 GL_EXT_texture_compression_dxt3 GL_EXT_texture_compression_dxt5 GL_ARB_point_parameters GL_EXT_point_parameters GL_EXT_texture_edge_clamp GL_EXT_multi_draw_arrays GL_ARB_multisample GL_EXT_polygon_offset GL_ARB_draw_elements_base_vertex GL_ARB_texture_rectangle GL_EXT_vertex_array GL_ARB_vertex_array_bgra GL_ARB_texture_non_power_of_two GL_EXT_blend_color GL_EXT_blend_minmax GL_EXT_blend_equation_separate GL_EXT_blend_func_separate GL_EXT_blend_subtract GL_EXT_texture_filter_anisotropic GL_ARB_texture_mirrored_repeat GL_ARB_point_sprite GL_ARB_texture_cube_map GL_EXT_texture_cube_map GL_EXT_texture_rg GL_ARB_texture_rg GL_EXT_texture_float GL_ARB_texture_float GL_EXT_texture_half_float GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_EXT_depth_texture GL_ARB_depth_texture GL_ARB_depth_clamp GL_ARB_ES2_compatibility GL_ARB_fragment_shader GL_ARB_vertex_shader GL_ARB_shading_language_100 GL_ARB_draw_instanced GL_EXT_draw_instanced GL_ARB_instanced_arrays GL_EXT_instanced_arrays GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_EXT_packed_depth_stencil GL_EXT_framebuffer_blit GL_ARB_draw_buffers GL_ARB_internalformat_query GL_ARB_internalformat_query2 GL_ARB_map_buffer_range GL_ARB_draw_buffers_blend GL_ARB_multitexture GL_ARB_texture_env_combine GL_EXT_texture_env_combine GL_ARB_texture_env_dot3 GL_EXT_texture_env_dot3 GL_ARB_shader_objects GL_ARB_vertex_program GL_ARB_fragment_program GL_ARB_buffer_storage GL_EXT_buffer_storage GL_ARB_sync GL_ARB_sampler_objects GL_ARB_texture_multisample GL_ARB_color_buffer_float GL_ARB_occlusion_query GL_ARB_occlusion_query2 GL_EXT_direct_state_access GL_ARB_uniform_buffer_object GL_ARB_timer_query GL_EXT_timer_query GL_ARB_texture_swizzle GL_ARB_copy_buffer GL_ARB_depth_buffer_float GL_ARB_sample_shading GL_ARB_tessellation_shader GL_ARB_derivative_control GL_ARB_compute_shader GL_EXT_gpu_program_parameters";
 
     if (numExtensions == 0) {
         char* ptr = (char*)extensionNames;

@@ -27,11 +27,11 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
   private static final byte REQUEST_CODE_SEND_EXTRA_DATA = 2;
   public static final short IMAGE_CACHE_SIZE = 256;
   public static final int VK_MAX_VERSION = vkMakeVersion(1, 3, 128);
+  private final XServer xServer;
+  private final UnixSocketConfig socketConfig;
   private XConnectorEpoll connector;
   private final Options options;
-  private final UnixSocketConfig socketConfig;
   private final XServerDisplayActivity activity;
-  private final XServer xServer;
 
   static {
     System.loadLibrary("vortekrenderer");
@@ -55,8 +55,11 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
     public short maxDeviceMemory = 0;
     public short imageCacheSize = IMAGE_CACHE_SIZE;
     public byte resourceMemoryType = 0;
+    public byte presentMode = (byte)VortekConfigDialog.DEFAULT_PRESENT_MODE.ordinal();
+    public short maxFramerate = 0;
     public String[] exposedDeviceExtensions = null;
     public String libvulkanPath = null;
+    public boolean asyncPipelineCreation = true;
 
     public static Options fromKeyValueSet(KeyValueSet config) {
       if (config == null || config.isEmpty())
@@ -75,6 +78,9 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
       options.maxDeviceMemory = (short)config.getInt("maxDeviceMemory", 512);
       options.imageCacheSize = (short)config.getInt("imageCacheSize", VortekRendererComponent.IMAGE_CACHE_SIZE);
       options.resourceMemoryType = (byte)config.getInt("resourceMemoryType", 0);
+      options.presentMode = (byte)config.getInt("presentMode", VortekConfigDialog.DEFAULT_PRESENT_MODE.ordinal());
+      options.maxFramerate = (short)config.getInt("framerate", 0);
+      options.asyncPipelineCreation = config.getBoolean("asyncPipelineCreation", true);
 
       if (config.getInt("driverVersion", 0) == 0)
         options.libvulkanPath = null;
@@ -93,7 +99,7 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
     if (connector != null)
       return;
     connector = new XConnectorEpoll(socketConfig, this, this);
-    connector.setInitialInputBufferCapacity(1);
+    connector.setInitialInputBufferCapacity(8);
     connector.setInitialOutputBufferCapacity(0);
     connector.start();
   }
@@ -106,13 +112,13 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
   }
 
   @Keep
-  private int getWindowWidth(int windowId) {
+  private short getWindowWidth(int windowId) {
     Window window = xServer.windowManager.getWindow(windowId);
     return window != null ? window.getWidth() : 0;
   }
 
   @Keep
-  private int getWindowHeight(int windowId) {
+  private short getWindowHeight(int windowId) {
     Window window = xServer.windowManager.getWindow(windowId);
     return window != null ? window.getHeight() : 0;
   }

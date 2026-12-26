@@ -2,6 +2,10 @@
 #include "shader_converter.h"
 #include "gl_renderer.h"
 
+#if DEBUG_MODE
+#include "debug_utils.h"
+#endif
+
 static void setupMaterial(ShaderMaterial* material, MaterialOptions* options) {
     for (int i = 0; i < VERTEX_ATTRIB_COUNT; i++) material->location.attributes[i] = -1;
 
@@ -13,23 +17,25 @@ static void setupMaterial(ShaderMaterial* material, MaterialOptions* options) {
     if (options->transformVertex) {
         material->location.modelViewMatrix = glGetUniformLocation(material->program, "gd_ModelViewMatrix");
         material->location.projectionMatrix = glGetUniformLocation(material->program, "gd_ProjectionMatrix");
+        material->location.modelViewProjectionMatrix = glGetUniformLocation(material->program, "gd_ModelViewProjectionMatrix");
     }
     else {
         material->location.modelViewMatrix = -1;
         material->location.projectionMatrix = -1;
+        material->location.modelViewProjectionMatrix = -1;
     }
 
     if (options->numTextures >= 1) {
         char uniformName[32];
         material->location.textureMatrix = glGetUniformLocation(material->program, "gd_TextureMatrix");
 
-        const char* texEnvStructNames[] = {"mode", "color", "combineRGBA", "rgbaScale", "sourceRGBA", "operandRGBA"};
-        for (int i = 0; i < MAX_TEXCOORDS; i++) {
+        const char* texEnvStructNames[] = {"mode", "color", "combineRGBA", "rgbaScale", "sourceRGBA", "operandRGBA", "lodBias"};
+        for (int i = 0; i < MAX_TEXTURES; i++) {
             material->location.texture[i] = -1;
             for (int j = 0; j < ARRAY_SIZE(texEnvStructNames); j++) material->location.texEnv[i][j] = -1;
         }
 
-        for (int i = 0; i < MAX_TEXCOORDS; i++) {
+        for (int i = 0; i < MAX_TEXTURES; i++) {
             sprintf(uniformName, "gd_Texture%d", i);
             material->location.texture[i] = glGetUniformLocation(material->program, uniformName);
 
@@ -39,11 +45,17 @@ static void setupMaterial(ShaderMaterial* material, MaterialOptions* options) {
             }
         }
 
-        for (int i = ARRAY_SIZE(attribNames), j = 0; j < MAX_TEXCOORDS; j++, i++) {
+        for (int i = TEXCOORD_ARRAY_INDEX, j = 0; j < MAX_TEXTURES; j++, i++) {
             char attribName[32];
             sprintf(attribName, "gd_MultiTexCoord%d", j);
             material->location.attributes[i] = glGetAttribLocation(material->program, attribName);
         }
+    }
+
+    for (int i = GENERIC_VERTEX_ARRAY_INDEX, j = 0; j < MAX_GENERIC_VERTEX_ATTRIBS; j++, i++) {
+        char attribName[32];
+        sprintf(attribName, "gd_GenericAttrib%d", i);
+        material->location.attributes[i] = glGetAttribLocation(material->program, attribName);
     }
 
     if (options->alphaTest) {
@@ -63,8 +75,15 @@ static void setupMaterial(ShaderMaterial* material, MaterialOptions* options) {
             }
         }
         material->location.numLights = glGetUniformLocation(material->program, "numLights");
+        material->location.colorMaterial = glGetUniformLocation(material->program, "gd_ColorMaterial");
 
-        const char* materialStructNames[] = {"ambient", "diffuse", "specular", "emission"};
+        const char* lightModelStructNames[] = {"ambient", "twoSide", "localViewer"};
+        for (int i = 0; i < ARRAY_SIZE(lightModelStructNames); i++) {
+            sprintf(uniformName, "gd_LightModel.%s", lightModelStructNames[i]);
+            material->location.lightModel[i] = glGetUniformLocation(material->program, uniformName);
+        }
+
+        const char* materialStructNames[] = {"ambient", "diffuse", "specular", "emission", "alpha"};
         for (int i = 0; i < 2; i++) {
             for (int j = 0; j < ARRAY_SIZE(materialStructNames); j++) {
                 sprintf(uniformName, "materials[%d].%s", i, materialStructNames[j]);
@@ -86,6 +105,7 @@ static const char* getVertexShaderHead() {
     "#if GD_TRANSFORM_VERTEX\n"
         "uniform mat4 gd_ProjectionMatrix;\n"
         "uniform mat4 gd_ModelViewMatrix;\n"
+        "uniform mat4 gd_ModelViewProjectionMatrix;\n"
     "#endif\n"
 
     "#if GD_MAX_LIGHTS > 0\n"
@@ -104,29 +124,37 @@ static const char* getVertexShaderHead() {
             "vec3 diffuse;\n"
             "vec4 specular;\n"
             "vec3 emission;\n"
+            "float alpha;\n"
+        "};\n"
+
+        "struct LightModel {\n"
+            "vec3 ambient;\n"
+            "int twoSide;\n"
+            "int localViewer;\n"
         "};\n"
 
         "uniform Light lights[GD_MAX_LIGHTS];\n"
         "uniform int numLights;\n"
+        "uniform LightModel gd_LightModel;\n"
         "uniform Material materials[2];\n"
-
-        "out vec3 gd_TotalDiffuseLight;\n"
-        "out vec3 gd_TotalSpecularLight;\n"
+        "uniform vec4 gd_ColorMaterial[2];\n"
+        "out vec4 gd_BackColor;\n"
 
         "float getLightAttenuation(Light light, vec3 viewPosition) {\n"
+            "if (light.position.w == 0.0) return 1.0;\n"
             "float distance = length(light.position.xyz - viewPosition);\n"
             "return 1.0 / (light.attenuation.x + light.attenuation.y * distance + light.attenuation.z * (distance * distance));\n"
         "}\n"
 
         "float computeSpotIntensity(Light light, vec3 lightDirection) {\n"
-            "if (light.spotCutoffExponent.y == 0.0) return 1.0;\n"
+            "if (light.position.w == 0.0 || light.spotCutoffExponent.x >= 3.14) return 1.0;\n"
             "float angleCos = dot(-light.spotDirection, lightDirection);\n"
             "float spotCutoff = cos(light.spotCutoffExponent.x);\n"
-            "return angleCos > spotCutoff ? pow(angleCos, light.spotCutoffExponent.y) : 0.0;\n"
+            "return angleCos >= spotCutoff ? pow(max(angleCos, 0.0), light.spotCutoffExponent.y) : 0.0;\n"
         "}\n"
 
         "vec3 getLightDirection(Light light, vec3 viewPosition) {\n"
-            "return light.position.w > 0.0 ? normalize(light.position.xyz - viewPosition) : light.position.xyz;\n"
+            "return light.position.w != 0.0 ? normalize(light.position.xyz - viewPosition) : light.position.xyz;\n"
         "}\n"
     "#endif\n"
 
@@ -157,6 +185,32 @@ static const char* getVertexShaderHead() {
 
 static const char* getVertexShaderBody() {
     return
+    "#if GD_MAX_LIGHTS > 0\n"
+        "vec4 computeLighting(vec3 normal, int face, vec3 viewPosition) {\n"
+            "vec4 cm = gd_ColorMaterial[face];\n"
+            "vec3 mAmbient = mix(materials[face].ambient, gd_Color.rgb, cm.x);\n"
+            "vec3 mDiffuse = mix(materials[face].diffuse, gd_Color.rgb, cm.y);\n"
+            "float mAlpha = mix(materials[face].alpha, gd_Color.a, cm.y);\n"
+            "vec3 mSpecular = mix(materials[face].specular.rgb, gd_Color.rgb, cm.z);\n"
+            "vec3 lit = mix(materials[face].emission, gd_Color.rgb, cm.w) + gd_LightModel.ambient * mAmbient;\n"
+            "vec3 viewDirection = gd_LightModel.localViewer != 0 ? normalize(-viewPosition) : vec3(0.0, 0.0, 1.0);\n"
+            "float shininess = materials[face].specular.w;\n"
+
+            "for (int i = 0; i < numLights; i++) {\n"
+                "vec3 lightDirection = getLightDirection(lights[i], viewPosition);\n"
+                "float factor = computeSpotIntensity(lights[i], lightDirection) * getLightAttenuation(lights[i], viewPosition);\n"
+                "float NdotL = max(dot(normal, lightDirection), 0.0);\n"
+                "vec3 contribution = lights[i].ambient * mAmbient + NdotL * lights[i].diffuse * mDiffuse;\n"
+                "if (NdotL > 0.0) {\n"
+                    "vec3 halfwayVector = normalize(lightDirection + viewDirection);\n"
+                    "contribution += pow(max(dot(normal, halfwayVector), 0.0001), shininess) * lights[i].specular * mSpecular;\n"
+                "}\n"
+                "lit += factor * contribution;\n"
+            "}\n"
+            "return vec4(clamp(lit, 0.0, 1.0), mAlpha);\n"
+        "}\n"
+    "#endif\n"
+
         "void main() {\n"
             "gd_FrontColor = gd_Color;\n"
 
@@ -171,29 +225,9 @@ static const char* getVertexShaderBody() {
         "#endif\n"
 
         "#if GD_MAX_LIGHTS > 0\n"
-            "vec3 mvNormal = vec3(gd_ModelViewMatrix * vec4(gd_Normal, 0.0));\n"
-            "int face = int(dot(mvNormal, position.xyz) >= 0.0);\n"
-            "gd_TotalDiffuseLight = vec3(step(float(numLights), 0.0));\n"
-            "gd_TotalSpecularLight = numLights > 0 ? materials[face].emission : vec3(0.0);\n"
-            "vec3 totalAmbientLight = vec3(0.0);\n"
-            "vec3 viewDirection = normalize(-position.xyz);\n"
-            "float shininess = materials[face].specular.w;\n"
-
-            "for (int i = 0; i < numLights; i++) {\n"
-                "totalAmbientLight += lights[i].ambient * materials[face].ambient;\n"
-                "vec3 lightDirection = getLightDirection(lights[i], position.xyz);\n"
-                "float spotIntensity = computeSpotIntensity(lights[i], lightDirection);\n"
-                "float attenuation = getLightAttenuation(lights[i], position.xyz);\n"
-
-                "float diffuse = clamp(dot(mvNormal, lightDirection), 0.0, 1.0);\n"
-                "gd_TotalDiffuseLight += diffuse * lights[i].diffuse * materials[face].diffuse * spotIntensity * attenuation;\n"
-
-                "vec3 lightVector = normalize(lightDirection + viewDirection);\n"
-                "float specular = pow(clamp(dot(mvNormal, lightVector), 0.0, 1.0), shininess);\n"
-                "gd_TotalSpecularLight += specular * lights[i].specular * materials[face].specular.rgb * spotIntensity * attenuation;\n"
-            "}\n"
-
-            "gd_TotalDiffuseLight += totalAmbientLight;\n"
+            "vec3 mvNormal = normalize(vec3(gd_ModelViewMatrix * vec4(gd_Normal, 0.0)));\n"
+            "gd_FrontColor = computeLighting(mvNormal, 0, position.xyz);\n"
+            "gd_BackColor = gd_LightModel.twoSide != 0 ? computeLighting(-mvNormal, 1, position.xyz) : gd_FrontColor;\n"
         "#endif\n"
 
         "#if GD_FOG\n"
@@ -201,9 +235,9 @@ static const char* getVertexShaderBody() {
         "#endif\n"
 
         "#if GD_TRANSFORM_VERTEX\n"
-            "gl_Position = gd_ProjectionMatrix * position;\n"
+            "gl_Position = gd_ModelViewProjectionMatrix * gd_Vertex;\n"
         "#else\n"
-            "gl_Position = position;\n"
+            "gl_Position = gd_Vertex;\n"
         "#endif\n"
 
             "if (gd_Point.size > 0.0) gl_PointSize = clamp(gd_Point.size * getPointSizeAttenuation(gd_Point, position.xyz), gd_Point.sizeMin, gd_Point.sizeMax);\n"
@@ -225,12 +259,10 @@ static const char* getFragmentShaderHead() {
 
     SHADER_CHUNK_ALPHA_TEST
 
-    "#if GD_MAX_LIGHTS > 0\n"
-        "in vec3 gd_TotalDiffuseLight;\n"
-        "in vec3 gd_TotalSpecularLight;\n"
-    "#endif\n"
-
         "in vec4 gd_FrontColor;\n"
+    "#if GD_MAX_LIGHTS > 0\n"
+        "in vec4 gd_BackColor;\n"
+    "#endif\n"
 
     "#if GD_USE_TEXTURE\n"
         "struct gd_TexEnvParameters {\n"
@@ -240,6 +272,7 @@ static const char* getFragmentShaderHead() {
             "vec2 rgbaScale;\n"
             "ivec4 sourceRGBA;\n"
             "ivec4 operandRGBA;\n"
+            "float lodBias;\n"
         "};\n"
 
         "uniform sampler2D gd_Texture;\n"
@@ -269,7 +302,7 @@ static const char* getFragmentShaderHead() {
         "}\n"
 
         "vec4 applyTexEnv(sampler2D sampler, vec4 texCoord, gd_TexEnvParameters texEnv, vec4 fragColor) {\n"
-            "vec4 textureColor = texture(sampler, texCoord.xy / texCoord.w);\n"
+            "vec4 textureColor = texture(sampler, texCoord.xy / texCoord.w, texEnv.lodBias);\n"
             "int modeRGB = texEnv.mode;\n"
             "int modeAlpha = " TEXENV_MODE_MODULATE ";\n"
             "vec4 operand0 = textureColor;\n"
@@ -363,7 +396,7 @@ static const char* getFragmentShaderBody() {
         "void main() {\n"
 
         "#if GD_MAX_LIGHTS > 0\n"
-            "vec4 finalColor = vec4(gd_FrontColor.rgb * gd_TotalDiffuseLight + gd_TotalSpecularLight, gd_FrontColor.a);\n"
+            "vec4 finalColor = gl_FrontFacing ? gd_FrontColor : gd_BackColor;\n"
         "#else\n"
             "vec4 finalColor = gd_FrontColor;\n"
         "#endif\n"
@@ -398,38 +431,63 @@ static char* defineShaderOptions(GLenum type, char* source, MaterialOptions* opt
     bool useTexture = options->numTextures >= 1;
     if (useTexture) {
         if (type == GL_VERTEX_SHADER) {
-            ArrayBuffer replaceBufs[3] = {0};
+            ArrayBuffer replaces[3] = {0};
             for (int i = 0; i < options->numTextures; i++) {
-                ArrayBuffer_putString(&replaceBufs[0], "in vec4 gd_MultiTexCoord%d;\n", i);
-                ArrayBuffer_putString(&replaceBufs[1], "out vec4 gd_TexCoord%d;\n", i);
-                ArrayBuffer_putString(&replaceBufs[2], "gd_TexCoord%d = gd_TextureMatrix * gd_MultiTexCoord%d;\n", i, i);
+                ArrayBuffer_putString(&replaces[0], "in vec4 gd_MultiTexCoord%d;\n", i);
+                ArrayBuffer_putString(&replaces[1], "out vec4 gd_TexCoord%d;\n", i);
+                ArrayBuffer_putString(&replaces[2], "gd_TexCoord%d = gd_TextureMatrix * gd_MultiTexCoord%d;\n", i, i);
             }
 
-            char* search[] = {"in vec4 gd_MultiTexCoord;", "out vec4 gd_TexCoord;", "gd_TexCoord = gd_TextureMatrix * gd_MultiTexCoord;"};
+            char* searches[] = {
+                "in vec4 gd_MultiTexCoord;",
+                "out vec4 gd_TexCoord;",
+                "gd_TexCoord = gd_TextureMatrix * gd_MultiTexCoord;"
+            };
             char* oldSource = NULL;
-            for (int i = 0; i < ARRAY_SIZE(replaceBufs); i++) {
-                ArrayBuffer_put(&replaceBufs[i], '\0');
-                source = str_replace(search[i], replaceBufs[i].buffer, oldSource = source);
+            for (int i = 0; i < ARRAY_SIZE(replaces); i++) {
+                ArrayBuffer_put(&replaces[i], '\0');
+                source = str_replace(searches[i], replaces[i].buffer, oldSource = source);
                 free(oldSource);
-                ArrayBuffer_free(&replaceBufs[i]);
+                ArrayBuffer_free(&replaces[i]);
             }
         }
         else if (type == GL_FRAGMENT_SHADER) {
-            ArrayBuffer replaceBufs[4] = {0};
+            ArrayBuffer replaces[4] = {0};
             for (int i = 0; i < options->numTextures; i++) {
-                ArrayBuffer_putString(&replaceBufs[0], "uniform sampler2D gd_Texture%d;\n", i);
-                ArrayBuffer_putString(&replaceBufs[1], "uniform gd_TexEnvParameters gd_TexEnv%d;\n", i);
-                ArrayBuffer_putString(&replaceBufs[2], "in vec4 gd_TexCoord%d;\n", i);
-                ArrayBuffer_putString(&replaceBufs[3], "finalColor = applyTexEnv(gd_Texture%d, gd_TexCoord%d, gd_TexEnv%d, finalColor);\n", i, i, i);
+                if (options->fragmentProgram) {
+                    char* samplerType;
+                    switch (options->fragmentProgram->samplerTypes[i]) {
+                        case 3:
+                            samplerType = "sampler3D";
+                            break;
+                        case 4:
+                            samplerType = "samplerCube";
+                            break;
+                        default:
+                            samplerType = "sampler2D";
+                            break;
+                    }
+                    ArrayBuffer_putString(&replaces[0], "uniform %s gd_Texture%d;\n", samplerType, i);
+                }
+                else ArrayBuffer_putString(&replaces[0], "uniform sampler2D gd_Texture%d;\n", i);
+                ArrayBuffer_putString(&replaces[1], "uniform gd_TexEnvParameters gd_TexEnv%d;\n", i);
+                ArrayBuffer_putString(&replaces[2], "in vec4 gd_TexCoord%d;\n", i);
+
+                ArrayBuffer_putString(&replaces[3], "finalColor = gd_TexEnv%d.mode != 0 ? applyTexEnv(gd_Texture%d, gd_TexCoord%d, gd_TexEnv%d, finalColor) : finalColor;\n", i, i, i, i);
             }
 
-            char* search[] = {"uniform sampler2D gd_Texture;", "uniform gd_TexEnvParameters gd_TexEnv;", "in vec4 gd_TexCoord;", "finalColor = applyTexEnv(gd_Texture, gd_TexCoord, gd_TexEnv, finalColor);"};
+            char* searches[] = {
+                "uniform sampler2D gd_Texture;",
+                "uniform gd_TexEnvParameters gd_TexEnv;",
+                "in vec4 gd_TexCoord;",
+                "finalColor = applyTexEnv(gd_Texture, gd_TexCoord, gd_TexEnv, finalColor);"
+            };
             char* oldSource = NULL;
-            for (int i = 0; i < ARRAY_SIZE(replaceBufs); i++) {
-                ArrayBuffer_put(&replaceBufs[i], '\0');
-                source = str_replace(search[i], replaceBufs[i].buffer, oldSource = source);
+            for (int i = 0; i < ARRAY_SIZE(replaces); i++) {
+                ArrayBuffer_put(&replaces[i], '\0');
+                source = str_replace(searches[i], replaces[i].buffer, oldSource = source);
                 free(oldSource);
-                ArrayBuffer_free(&replaceBufs[i]);
+                ArrayBuffer_free(&replaces[i]);
             }
         }
     }
@@ -473,6 +531,7 @@ ShaderMaterial* ShaderMaterial_create(MaterialOptions* options) {
     GLint success;
 
 #if IS_DEBUG_ENABLED(DEBUG_MODE_SHADER_INFO)
+    if (options->vertexProgram) printASMSource(options->vertexProgram->id, options->vertexProgram->asmSource);
     printShaderLines(GL_VERTEX_SHADER, vertexShaderId, generateMaterialHash(options), vertexShader, strlen(vertexShader));
 #endif
 
@@ -489,6 +548,7 @@ ShaderMaterial* ShaderMaterial_create(MaterialOptions* options) {
     glCompileShader(fragmentShaderId);
 
 #if IS_DEBUG_ENABLED(DEBUG_MODE_SHADER_INFO)
+    if (options->fragmentProgram) printASMSource(options->fragmentProgram->id, options->fragmentProgram->asmSource);
     printShaderLines(GL_FRAGMENT_SHADER, fragmentShaderId, generateMaterialHash(options), fragmentShader, strlen(fragmentShader));
 #endif
 
@@ -505,6 +565,14 @@ ShaderMaterial* ShaderMaterial_create(MaterialOptions* options) {
     glAttachShader(program, fragmentShaderId);
     glLinkProgram(program);
 
+    glGetProgramiv(program, GL_LINK_STATUS, &success);
+    if (!success) {
+        GLchar infoLog[512];
+        glGetProgramInfoLog(program, 512, NULL, infoLog);
+        println("gladio: could not link program %d\n%s\n", program, infoLog);
+        exit(1);
+    }
+
     glDeleteShader(vertexShaderId);
     glDeleteShader(fragmentShaderId);
 
@@ -519,9 +587,6 @@ ShaderMaterial* ShaderMaterial_create(MaterialOptions* options) {
 
 void ShaderMaterial_destroy(ShaderMaterial* material) {
     if (!material) return;
-
-    SparseArray_free(&material->location.programEnv, false);
-    SparseArray_free(&material->location.programLocal, false);
     glDeleteProgram(material->program);
 }
 
@@ -542,6 +607,23 @@ static void setLightUniforms(GLRenderer* renderer, ShaderMaterial* material) {
         }
     }
     glUniform1i(material->location.numLights, numLights);
+    glUniform3fv(material->location.lightModel[0], 1, renderer->state.lightModel.ambient);
+    glUniform1i(material->location.lightModel[1], renderer->state.lightModel.twoSide ? 1 : 0);
+    glUniform1i(material->location.lightModel[2], renderer->state.lightModel.localViewer ? 1 : 0);
+
+    float colorMaterial[8] = {0};
+    if (renderer->state.colorMaterial.enabled) {
+        GLenum face = renderer->state.colorMaterial.face;
+        GLenum mode = renderer->state.colorMaterial.mode;
+        for (int i = 0; i < 2; i++) {
+            if ((i == 0 && face == GL_BACK) || (i == 1 && face == GL_FRONT)) continue;
+            colorMaterial[i*4+0] = mode == GL_AMBIENT || mode == GL_AMBIENT_AND_DIFFUSE ? 1.0f : 0.0f;
+            colorMaterial[i*4+1] = mode == GL_DIFFUSE || mode == GL_AMBIENT_AND_DIFFUSE ? 1.0f : 0.0f;
+            colorMaterial[i*4+2] = mode == GL_SPECULAR ? 1.0f : 0.0f;
+            colorMaterial[i*4+3] = mode == GL_EMISSION ? 1.0f : 0.0f;
+        }
+    }
+    glUniform4fv(material->location.colorMaterial, 2, colorMaterial);
 }
 
 static void setMaterialUniforms(GLRenderer* renderer, ShaderMaterial* material) {
@@ -553,32 +635,35 @@ static void setMaterialUniforms(GLRenderer* renderer, ShaderMaterial* material) 
         glUniform3fv(material->location.materials[i][1], 1, (const GLfloat*)materials[i].diffuse);
         glUniform4fv(material->location.materials[i][2], 1, (const GLfloat*)materials[i].specular);
         glUniform3fv(material->location.materials[i][3], 1, (const GLfloat*)materials[i].emission);
+        glUniform1f(material->location.materials[i][4], materials[i].alpha);
     }
 }
 
 static void setARBProgramUniforms(ShaderMaterial* material, ARBProgram* program) {
-    for (int i = 0; i < program->envParams.size; i++) {
-        SparseArray_Entry* entry = &program->envParams.entries[i];
-        void* location = SparseArray_get(&material->location.programEnv, entry->key);
-        if (!location) {
-            char uniformName[32];
-            sprintf(uniformName, "gd_ProgramEnv[%d]", entry->key);
-            location = (void*)(int64_t)glGetUniformLocation(material->program, uniformName);
-            SparseArray_put(&material->location.programEnv, entry->key, location);
-        }
-        glUniform4fv((int64_t)location, 1, entry->value);
-    }
+    const uint8_t typeIdx = indexOfGLTarget(program->type);
 
-    for (int i = 0; i < program->localParams.size; i++) {
-        SparseArray_Entry* entry = &program->localParams.entries[i];
-        void* location = SparseArray_get(&material->location.programLocal, entry->key);
-        if (!location) {
-            char uniformName[32];
-            sprintf(uniformName, "gd_ProgramLocal[%d]", entry->key);
-            location = (void*)(int64_t)glGetUniformLocation(material->program, uniformName);
-            SparseArray_put(&material->location.programLocal, entry->key, location);
+    for (int i = 0, j; i < program->variables.size; i++) {
+        ARBVariable* variable = program->variables.elements[i];
+        if (variable->arraySize > 0) {
+            for (j = 0; j < variable->arraySize; j++) {
+                ARBUniform* uniform = variable->uniforms.elements[j];
+                if (uniform->location == -1) {
+                    char uniformName[64];
+                    sprintf(uniformName, "%s%u[%d]", variable->name, typeIdx, j);
+                    uniform->location = glGetUniformLocation(material->program, uniformName);
+                }
+                glUniform4fv(uniform->location, 1, uniform->value);
+            }
         }
-        glUniform4fv((int64_t)location, 1, entry->value);
+        else {
+            ARBUniform* uniform = variable->uniforms.elements[0];
+            if (uniform->location == -1) {
+                char uniformName[64];
+                sprintf(uniformName, "%s%u", variable->name, typeIdx);
+                uniform->location = glGetUniformLocation(material->program, uniformName);
+            }
+            glUniform4fv(uniform->location, 1, uniform->value);
+        }
     }
 }
 
@@ -593,29 +678,56 @@ void ShaderMaterial_updatePointUniforms(ShaderMaterial* material, GLRenderer* re
 
 void ShaderMaterial_updateUniforms(ShaderMaterial* material, GLRenderer* renderer, MaterialOptions* options) {
     if (options->transformVertex) {
-        glUniformMatrix4fv(material->location.modelViewMatrix, 1, GL_FALSE, GLRenderer_getMatrixFromStack(renderer, MODEL_VIEW_MATRIX_INDEX));
-        glUniformMatrix4fv(material->location.projectionMatrix, 1, GL_FALSE, GLRenderer_getMatrixFromStack(renderer, PROJECTION_MATRIX_INDEX));
+        float* modelViewMatrix = GLRenderer_getMatrixFromStack(renderer, MODEL_VIEW_MATRIX_INDEX);
+        float* projectionMatrix = GLRenderer_getMatrixFromStack(renderer, PROJECTION_MATRIX_INDEX);
+
+        if (material->location.modelViewMatrix != -1) {
+            glUniformMatrix4fv(material->location.modelViewMatrix, 1, GL_FALSE, modelViewMatrix);
+        }
+
+        if (material->location.projectionMatrix != -1) {
+            glUniformMatrix4fv(material->location.projectionMatrix, 1, GL_FALSE, projectionMatrix);
+        }
+
+        if (material->location.modelViewProjectionMatrix != -1) {
+            float matrix[16];
+            mat4_multiply(matrix, projectionMatrix, modelViewMatrix);
+            glUniformMatrix4fv(material->location.modelViewProjectionMatrix, 1, GL_FALSE, matrix);
+        }
     }
 
     if (options->numTextures >= 1) {
-        glUniformMatrix4fv(material->location.textureMatrix, 1, GL_FALSE, GLRenderer_getMatrixFromStack(renderer, TEXTURE_MATRIX_INDEX));
+        if (!options->vertexProgram) {
+            glUniformMatrix4fv(material->location.textureMatrix, 1, GL_FALSE, GLRenderer_getMatrixFromStack(renderer, TEXTURE_MATRIX_INDEX));
+        }
 
-        for (int i = 0; i < MAX_TEXCOORDS; i++) {
+        for (int i = 0; i < MAX_TEXTURES; i++) {
             if (material->location.texture[i] != -1) {
                 glUniform1i(material->location.texture[i], i);
 
-                glUniform1i(material->location.texEnv[i][0], renderer->state.texEnv[i].mode);
+                GLTexture* texture = renderer->clientState.texture[i][indexOfGLTarget(GL_TEXTURE_2D)];
+                if (texture && texture->originFormat == GL_ALPHA) {
+                    glUniform1i(material->location.texEnv[i][0], renderer->state.enabledTextures[i] ? GL_COMBINE : 0);
+                    glUniform2i(material->location.texEnv[i][2], GL_REPLACE, renderer->state.texEnv[i].mode);
+                    glUniform4i(material->location.texEnv[i][4], GL_PREVIOUS, GL_PREVIOUS, GL_TEXTURE, GL_PREVIOUS);
+                    glUniform4i(material->location.texEnv[i][5], GL_SRC_COLOR, GL_SRC_COLOR, GL_SRC_ALPHA, GL_SRC_ALPHA);
+                }
+                else {
+                    glUniform1i(material->location.texEnv[i][0], renderer->state.enabledTextures[i] ? renderer->state.texEnv[i].mode : 0);
+                    glUniform2iv(material->location.texEnv[i][2], 1, renderer->state.texEnv[i].combineRGBA);
+                    glUniform4iv(material->location.texEnv[i][4], 1, renderer->state.texEnv[i].sourceRGBA);
+                    glUniform4iv(material->location.texEnv[i][5], 1, renderer->state.texEnv[i].operandRGBA);
+                }
+
                 glUniform4fv(material->location.texEnv[i][1], 1, renderer->state.texEnv[i].color);
-                glUniform2iv(material->location.texEnv[i][2], 1, renderer->state.texEnv[i].combineRGBA);
                 glUniform2fv(material->location.texEnv[i][3], 1, renderer->state.texEnv[i].rgbaScale);
-                glUniform4iv(material->location.texEnv[i][4], 1, renderer->state.texEnv[i].sourceRGBA);
-                glUniform4iv(material->location.texEnv[i][5], 1, renderer->state.texEnv[i].operandRGBA);
+                glUniform1f(material->location.texEnv[i][6], renderer->state.texEnv[i].lodBias);
             }
         }
     }
 
     if (options->alphaTest) {
-        glUniform2f(material->location.alphaTest, renderer->state.alphaTest.func, renderer->state.alphaTest.ref);
+        glUniform2f(material->location.alphaTest, renderer->state.alphaTest.enabled ? renderer->state.alphaTest.func : GL_ALWAYS, renderer->state.alphaTest.ref);
     }
 
     if (options->fog) {

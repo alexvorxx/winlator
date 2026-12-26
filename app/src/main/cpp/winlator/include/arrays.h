@@ -48,6 +48,7 @@ extern void IntArray_remove(IntArray* intArray, int offset, int count);
 extern int IntArray_removeAt(IntArray* intArray, int index);
 extern void IntArray_clear(IntArray* intArray);
 extern void IntArray_sort(IntArray* intArray);
+extern int IntArray_indexOf(IntArray* intArray, int value);
 
 typedef struct ArrayList {
     int size;
@@ -95,7 +96,6 @@ typedef struct SparseArray {
 } SparseArray;
 
 extern int SparseArray_indexOfKey(SparseArray* sparseArray, int key);
-extern int SparseArray_indexOfValue(SparseArray* sparseArray, void* value);
 extern void SparseArray_put(SparseArray* sparseArray, int key, void* value);
 extern void* SparseArray_get(SparseArray* sparseArray, int key);
 extern void* SparseArray_removeAt(SparseArray* sparseArray, int index);
@@ -120,6 +120,24 @@ extern void SparseIntArray_removeAt(SparseIntArray* sparseArray, int index);
 extern void SparseIntArray_remove(SparseIntArray* sparseArray, int key);
 extern void SparseIntArray_free(SparseIntArray* sparseArray);
 
+typedef struct SparseArray64_Entry {
+    int64_t key;
+    void* value;
+} SparseArray64_Entry;
+
+typedef struct SparseArray64 {
+    int size;
+    int capacity;
+    SparseArray64_Entry* entries;
+} SparseArray64;
+
+extern int SparseArray64_indexOfKey(SparseArray64* sparseArray, int64_t key);
+extern void SparseArray64_put(SparseArray64* sparseArray, int64_t key, void* value);
+extern void* SparseArray64_get(SparseArray64* sparseArray, int64_t key);
+extern void* SparseArray64_removeAt(SparseArray64* sparseArray, int index);
+extern void* SparseArray64_remove(SparseArray64* sparseArray, int64_t key);
+extern void SparseArray64_free(SparseArray64* sparseArray, bool freeValues);
+
 typedef struct ArrayDeque {
     int head;
     int tail;
@@ -136,6 +154,18 @@ extern void* ArrayDeque_getFirst(ArrayDeque* arrayDeque);
 extern void* ArrayDeque_getLast(ArrayDeque* arrayDeque);
 extern void ArrayDeque_free(ArrayDeque* arrayDeque, bool freeValues);
 
+typedef struct ArraySet {
+    int size;
+    int capacity;
+    void** values;
+} ArraySet;
+
+extern int ArraySet_indexOf(ArraySet* arraySet, void* value);
+extern void ArraySet_put(ArraySet* arraySet, void* value);
+extern void ArraySet_removeAt(ArraySet* arraySet, int index);
+extern void ArraySet_remove(ArraySet* arraySet, void* value);
+extern void ArraySet_free(ArraySet* arraySet, bool freeValues);
+
 #define DEFAULT_ARRAY_CAPACITY 4
 #define ENSURE_ARRAY_CAPACITY(targetSize, capacity, elements, elementSize) \
     do { \
@@ -151,4 +181,7 @@ extern void ArrayDeque_free(ArrayDeque* arrayDeque, bool freeValues);
 
 #define ARRAYS_FILL(array, length, value) for (int x = 0; x < length; x++) array[x] = value
 
+#define ARRAYDEQUE_FOREACH(arr, item) \
+    for (int i = arr->head, keep = 1; keep && i != arr->tail; keep = !keep, i = (i + 1) & (arr->size - 1)) \
+        for (item = arr->elements[i]; keep; keep = !keep)
 #endif

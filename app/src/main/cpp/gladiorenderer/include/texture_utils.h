@@ -3,6 +3,7 @@
 
 #ifdef __ANDROID__
 #include <GLES2/gl2.h>
+#include "color_utils.h"
 #endif
 
 #include "gl_enums.h"
@@ -194,10 +195,11 @@ static inline bool isCompressedFormat(GLenum format) {
 static inline void convertTexImageFormat(uint32_t target, int* internalformat, uint32_t* format, uint32_t* type, void** imageData, int imageSize) {
     int none = GL_NONE;
     if (!internalformat) internalformat = &none;
+    if (target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z) target = GL_TEXTURE_CUBE_MAP;
 
 #if IS_DEBUG_ENABLED(DEBUG_MODE_TEXTURE_FORMAT)
     static SparseArray debugFormats = {0};
-    const int key[] = {*internalformat, *format, *type};
+    const int key[] = {target, *internalformat, *format, *type};
     uint32_t hash = fnv1aHash32(key, sizeof(key));
     if (SparseArray_indexOfKey(&debugFormats, hash) < 0) {
         SparseArray_put(&debugFormats, hash, NULL);
@@ -227,9 +229,13 @@ static inline void convertTexImageFormat(uint32_t target, int* internalformat, u
         }
     }
 
-    if (isCompressedFormat(*internalformat) && imageSize == 0) {
-        *internalformat = GL_BGRA;
-        *format = GL_BGRA;
+    if (isCompressedFormat(*internalformat)) {
+        if (*internalformat == GL_COMPRESSED_RGB_S3TC_DXT1_EXT) glTexParameteri(target, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+        if (imageSize == 0) {
+            *internalformat = GL_BGRA;
+            *format = GL_BGRA;
+        }
+        else *internalformat = GL_RGBA8;
     }
     if (*type == GL_UNSIGNED_INT_8_8_8_8 || *type == GL_UNSIGNED_INT_8_8_8_8_REV) {
         *type = GL_UNSIGNED_BYTE;
@@ -237,7 +243,7 @@ static inline void convertTexImageFormat(uint32_t target, int* internalformat, u
     else if (*type == GL_BYTE) *type = GL_UNSIGNED_BYTE;
 
     switch (*format) {
-        case GL_ALPHA: {
+        case GL_ALPHA:
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_R, GL_ZERO);
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_G, GL_ZERO);
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_B, GL_ZERO);
@@ -245,8 +251,7 @@ static inline void convertTexImageFormat(uint32_t target, int* internalformat, u
             *internalformat = GL_R8;
             *format = GL_RED;
             break;
-        }
-        case GL_LUMINANCE: {
+        case GL_LUMINANCE:
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_R, GL_RED);
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_G, GL_RED);
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_B, GL_RED);
@@ -254,7 +259,14 @@ static inline void convertTexImageFormat(uint32_t target, int* internalformat, u
             *internalformat = GL_R8;
             *format = GL_RED;
             break;
-        }
+        case GL_LUMINANCE_ALPHA:
+            glTexParameteri(target, GL_TEXTURE_SWIZZLE_R, GL_RED);
+            glTexParameteri(target, GL_TEXTURE_SWIZZLE_G, GL_RED);
+            glTexParameteri(target, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            glTexParameteri(target, GL_TEXTURE_SWIZZLE_A, GL_GREEN);
+            *internalformat = GL_RG8;
+            *format = GL_RG;
+            break;
         case GL_INTENSITY:
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_R, GL_RED);
             glTexParameteri(target, GL_TEXTURE_SWIZZLE_G, GL_RED);
@@ -282,14 +294,7 @@ static inline void convertTexImageFormat(uint32_t target, int* internalformat, u
 
                 if (imageSize > 0) {
                     GLushort* pixels = *imageData;
-                    for (int i = 0; i < imageSize / sizeof(GLushort); i++) {
-                        GLushort pixel = pixels[i];
-                        GLushort r = pixel & 0x1f;
-                        GLushort g = (pixel >> 5) & 0x1f;
-                        GLushort b = (pixel >> 10) & 0x1f;
-                        GLushort a = (pixel >> 15) & 0x01;
-                        pixels[i] = (a & 0x01) | ((r & 0x1f) << 1) | ((g & 0x1f) << 6) | ((b & 0x1f) << 11);
-                    }
+                    for (int i = 0; i < imageSize / sizeof(GLushort); i++) pixels[i] = swizzle_A1RGB5_to_RGB5A1(pixels[i]);
                 }
             }
             else if (*type == GL_UNSIGNED_SHORT_4_4_4_4_REV) {
@@ -299,14 +304,7 @@ static inline void convertTexImageFormat(uint32_t target, int* internalformat, u
 
                 if (imageSize > 0) {
                     GLushort* pixels = *imageData;
-                    for (int i = 0; i < imageSize / sizeof(GLushort); i++) {
-                        GLushort pixel = pixels[i];
-                        GLushort r = pixel & 0x0f;
-                        GLushort g = (pixel >> 4) & 0x0f;
-                        GLushort b = (pixel >> 8) & 0x0f;
-                        GLushort a = (pixel >> 12) & 0x0f;
-                        pixels[i] = ((b & 0x0f) << 12) | ((g & 0x0f) << 8) | ((r & 0x0f) << 4) | (a & 0x0f);
-                    }
+                    for (int i = 0; i < imageSize / sizeof(GLushort); i++) pixels[i] = swizzle_ARGB4_to_RGBA4(pixels[i]);
                 }
             }
             break;
@@ -317,8 +315,11 @@ static inline void convertTexImageFormat(uint32_t target, int* internalformat, u
             }
             break;
         case GL_DEPTH_COMPONENT:
-            if (*internalformat == GL_DEPTH_COMPONENT) {
+            if (*internalformat == GL_DEPTH_COMPONENT || *internalformat == GL_DEPTH_COMPONENT32) {
                 *internalformat = GL_DEPTH_COMPONENT24;
+                *type = GL_UNSIGNED_INT;
+            }
+            else if (*internalformat == GL_DEPTH_COMPONENT24 && *type != GL_UNSIGNED_INT) {
                 *type = GL_UNSIGNED_INT;
             }
             break;
@@ -394,6 +395,42 @@ static inline uint32_t getTexTargetAt(int index) {
         case 2: return GL_TEXTURE_CUBE_MAP;
         case 3: return GL_TEXTURE_2D_ARRAY;
         default: return GL_NONE;
+    }
+}
+
+static inline uint32_t getTexTargetForBinding(uint32_t binding) {
+    switch (binding) {
+        case GL_TEXTURE_BINDING_1D:
+        case GL_TEXTURE_BINDING_2D:
+        case GL_TEXTURE_BINDING_RECTANGLE:
+            return GL_TEXTURE_2D;
+        case GL_TEXTURE_BINDING_3D:
+            return GL_TEXTURE_2D;
+        case GL_TEXTURE_BINDING_CUBE_MAP:
+            return GL_TEXTURE_CUBE_MAP;
+        case GL_TEXTURE_BINDING_2D_ARRAY:
+            return GL_TEXTURE_2D_ARRAY;
+        default:
+            return GL_NONE;
+    }
+}
+
+static inline uint8_t getTexTargetFlag(uint32_t target) {
+    switch (target) {
+        case GL_TEXTURE_1D:
+            return (1<<1);
+        case GL_TEXTURE_2D:
+            return (1<<2);
+        case GL_TEXTURE_3D:
+            return (1<<3);
+        case GL_TEXTURE_CUBE_MAP:
+            return (1<<4);
+        case GL_TEXTURE_RECTANGLE:
+            return (1<<5);
+        case GL_TEXTURE_2D_ARRAY:
+            return (1<<6);
+        default:
+            return 0;
     }
 }
 

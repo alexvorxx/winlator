@@ -4,12 +4,21 @@ package com.winlator.core;
  * https://github.com/brunodev85/winlator/releases/tag/v10.0.0
  */
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public abstract class GPUHelper {
   static {
     System.loadLibrary("winlator");
+  }
+
+  public enum VkPresentMode {
+    IMMEDIATE, MAILBOX, FIFO, FIFO_RELAXED;
+
+    public String value() {
+      return name().toLowerCase(Locale.ENGLISH);
+    }
   }
 
   public static int vkMakeVersion(int paramInt1, int paramInt2, int paramInt3) {

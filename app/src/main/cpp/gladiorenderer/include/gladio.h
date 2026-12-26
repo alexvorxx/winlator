@@ -12,6 +12,7 @@
 #define CLIENT_RING_BUFFER_SIZE 33554432
 #define THREAD_POOL_NUM_THREADS 4
 #define PIXEL_READ_CACHE_SKIP_FRAMES 3
+#define SKIP_GL_FINISH 1
 #define X11_SERVER_PATH "/data/data/com.winlator/files/rootfs/tmp/.X11-unix/X0"
 
 #define GL_STRING_VERSION "3.3"
@@ -25,13 +26,15 @@
 #endif
 
 #define MAX_LIGHTS 4
-#define MAX_TEXCOORDS 8
+#define MAX_TEXTURES 8
 #define MAX_TEXTURE_TARGETS 4
 #define MAX_FRAMEBUFFER_TARGETS 3
 #define MAX_BUFFER_TARGETS 6
 #define MAX_ARB_PROGRAM_TARGETS 2
 #define MAX_FB_COLOR_ATTACHMENTS 8
-#define VERTEX_ATTRIB_COUNT (3 + MAX_TEXCOORDS)
+#define MIN_VERTEX_ATTRIBS 3
+#define MAX_GENERIC_VERTEX_ATTRIBS 16
+#define VERTEX_ATTRIB_COUNT (MIN_VERTEX_ATTRIBS + MAX_TEXTURES + MAX_GENERIC_VERTEX_ATTRIBS)
 
 #define GL_SEND_CHECKED(requestCode, outputBuffer, bufferSize, ...) \
     do { \
@@ -90,6 +93,7 @@ typedef struct GLClientState GLClientState;
 
 typedef struct GLRenderer GLRenderer;
 typedef struct GLContext GLContext;
+typedef struct ShaderMaterial ShaderMaterial;
 
 typedef struct JMethods {
     JavaVM* jvm;
@@ -185,6 +189,7 @@ static inline int getGLCallParamsCount(GLenum pname, bool* isColor) {
             return 3;
         case GL_POSITION:
         case GL_PATCH_DEFAULT_OUTER_LEVEL:
+        case GL_TEXTURE_SWIZZLE_RGBA:
             return 4;
         case GL_AMBIENT:
         case GL_DIFFUSE:
@@ -227,7 +232,10 @@ static inline int getGLCallParamsCount(GLenum pname, bool* isColor) {
             dataSize = imageData && !pixelUnpackBuffer ? computeTexImageDataSize(format, type, width, height, depth) : 0; \
             ArrayBuffer_putInt(&outputBuffer, dataSize); \
         } \
-        else ArrayBuffer_putInt(&outputBuffer, compressedSize); \
+        else { \
+            if (!imageData && !pixelUnpackBuffer) dataSize = 0; \
+            ArrayBuffer_putInt(&outputBuffer, dataSize); \
+        } \
         if (pixelUnpackBuffer) ArrayBuffer_putInt(&outputBuffer, (uint64_t)imageData); \
         GL_SEND_CHECKED(requestCode, outputBuffer.buffer, outputBuffer.size); \
         if (pixelUnpackBuffer) { \
@@ -248,6 +256,8 @@ static inline int sizeofGLType(GLenum type) {
         case GL_INT:
         case GL_UNSIGNED_INT:
             return sizeof(GLint);
+        case GL_HALF_FLOAT:
+            return sizeof(GLhalf);
         case GL_FLOAT:
             return sizeof(GLfloat);
         case GL_DOUBLE:
@@ -265,6 +275,7 @@ static inline uint8_t indexOfGLTarget(GLenum target) {
         case GL_VERTEX_PROGRAM_TWO_SIDE:
         case GL_ARRAY_BUFFER:
         case GL_TEXTURE_1D:
+        case GL_TEXTURE_RECTANGLE:
             return 0;
         case GL_TEXTURE_3D:
         case GL_DRAW_FRAMEBUFFER:
@@ -287,6 +298,37 @@ static inline uint8_t indexOfGLTarget(GLenum target) {
             if (target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z) return 2;
             println("gladio: unimplemented gl target %x", target);
             return -1;
+    }
+}
+
+static inline void getDrawIndicesRange(const void* indices, GLsizei count, GLenum indexType, GLint basevertex, GLuint* range) {
+    range[0] = INT32_MAX;
+    range[1] = 0;
+    switch (indexType) {
+        case GL_UNSIGNED_BYTE: {
+            const GLubyte* values = indices;
+            for (int i = 0; i < count; i++) {
+                range[0] = MIN(values[i] + basevertex, range[0]);
+                range[1] = MAX(values[i] + basevertex, range[1]);
+            }
+            break;
+        }
+        case GL_UNSIGNED_SHORT: {
+            const GLushort* values = indices;
+            for (int i = 0; i < count; i++) {
+                range[0] = MIN(values[i] + basevertex, range[0]);
+                range[1] = MAX(values[i] + basevertex, range[1]);
+            }
+            break;
+        }
+        case GL_UNSIGNED_INT: {
+            const GLuint* values = indices;
+            for (int i = 0; i < count; i++) {
+                range[0] = MIN(values[i] + basevertex, range[0]);
+                range[1] = MAX(values[i] + basevertex, range[1]);
+            }
+            break;
+        }
     }
 }
 

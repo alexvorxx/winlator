@@ -31,10 +31,10 @@ void gd_handle_glAlphaFunc(GLContext* context) {
 void gd_handle_glArrayElement(GLContext* context) {
     GLint i = ArrayBuffer_getInt(&context->inputBuffer);
 
-    for (int j = 0; j < VERTEX_ATTRIB_COUNT; j++) readVertexArrayElement(context, j, i);
+    for (int j = 0, count = (MIN_VERTEX_ATTRIBS + MAX_TEXTURES); j < count; j++) readVertexArrayElement(context, j, i);
 
     GLClientState* clientState = &currentRenderer->clientState;
-    if (clientState->vao->attribs[POSITION_ARRAY_INDEX].state) {
+    if (clientState->vao->attribs[POSITION_ARRAY_INDEX].enabled) {
         GLRenderer_addArrayElement(currentRenderer, currentRenderer->geometry.vertices.position-1);
     }
 }
@@ -151,7 +151,7 @@ void gd_handle_glBindTexture(GLContext* context) {
     GLenum target = ArrayBuffer_getInt(&context->inputBuffer);
     GLuint texture = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLTexture_bind(parseTexTarget(target), texture);
+    GLTexture_bind(target, texture);
 }
 
 void gd_handle_glBindVertexArray(GLContext* context) {
@@ -249,6 +249,7 @@ void gd_handle_glBlitFramebuffer(GLContext* context) {
     GLenum filter = ArrayBuffer_getInt(&context->inputBuffer);
 
     glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+    presentIfFrontBufferBound(context);
 }
 
 void gd_handle_glBufferData(GLContext* context) {
@@ -739,14 +740,19 @@ void gd_handle_glDisable(GLContext* context) {
 void gd_handle_glDisableClientState(GLContext* context) {
     GLenum array = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLVertexArrayObject_setAttribState(&currentRenderer->clientState, array, VERTEX_ATTRIB_DISABLED, false);
+    GLClientState* clientState = &currentRenderer->clientState;
+    if (array == GL_TEXTURE_COORD_ARRAY) {
+        GLVertexArrayObject_setAttribState(clientState, TEXCOORD_ARRAY_INDEX + clientState->activeTexCoord, false);
+    }
+    else GLVertexArrayObject_setAttribState(clientState, array, false);
 }
 
 void gd_handle_glDisableVertexAttribArray(GLContext* context) {
     GLuint index = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLVertexArrayObject_setAttribState(&currentRenderer->clientState, index, VERTEX_ATTRIB_DISABLED, false);
-    glDisableVertexAttribArray(index);
+    GLClientState* clientState = &currentRenderer->clientState;
+    GLVertexArrayObject_setAttribState(clientState, GENERIC_VERTEX_ARRAY_INDEX+index, false);
+    GLRenderer_disableVertexAttribute(currentRenderer, index);
 }
 
 void gd_handle_glDisablei(GLContext* context) {
@@ -775,9 +781,7 @@ void gd_handle_glDrawArrays(GLContext* context) {
     GLint first = ArrayBuffer_getInt(&context->inputBuffer);
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    if (readUnboundVertexArrays(context, mode, count, NULL, GL_NONE)) return;
-    glDrawArrays(mode, first, count);
+    DRAW_ARRAYS_WRAP(glDrawArrays(mode, first, count));
 }
 
 void gd_handle_glDrawArraysInstanced(GLContext* context) {
@@ -786,9 +790,7 @@ void gd_handle_glDrawArraysInstanced(GLContext* context) {
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
     GLsizei instancecount = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    if (readUnboundVertexArrays(context, mode, count, NULL, GL_NONE)) return;
-    glDrawArraysInstanced(mode, first, count, instancecount);
+    DRAW_ARRAYS_WRAP(glDrawArraysInstanced(mode, first, count, instancecount));
 }
 
 void gd_handle_glDrawBuffer(GLContext* context) {
@@ -809,10 +811,7 @@ void gd_handle_glDrawElements(GLContext* context) {
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElements(mode, count, type, indices);
+    DRAW_ELEMENTS_WRAP(glDrawElements(mode, count, type, indices));
 }
 
 void gd_handle_glDrawElementsBaseVertex(GLContext* context) {
@@ -821,10 +820,7 @@ void gd_handle_glDrawElementsBaseVertex(GLContext* context) {
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
     GLint basevertex = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElementsBaseVertex(mode, count, type, indices, basevertex);
+    DRAW_ELEMENTS_BASE_VERTEX_WRAP(glDrawElementsBaseVertex(mode, count, type, indices, basevertex));
 }
 
 void gd_handle_glDrawElementsInstanced(GLContext* context) {
@@ -833,10 +829,7 @@ void gd_handle_glDrawElementsInstanced(GLContext* context) {
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
     GLsizei instancecount = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElementsInstanced(mode, count, type, indices, instancecount);
+    DRAW_ELEMENTS_WRAP(glDrawElementsInstanced(mode, count, type, indices, instancecount));
 }
 
 void gd_handle_glDrawElementsInstancedBaseVertex(GLContext* context) {
@@ -846,10 +839,7 @@ void gd_handle_glDrawElementsInstancedBaseVertex(GLContext* context) {
     GLsizei instancecount = ArrayBuffer_getInt(&context->inputBuffer);
     GLint basevertex = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawElementsInstancedBaseVertex(mode, count, type, indices, instancecount, basevertex);
+    DRAW_ELEMENTS_BASE_VERTEX_WRAP(glDrawElementsInstancedBaseVertex(mode, count, type, indices, instancecount, basevertex));
 }
 
 void gd_handle_glDrawPixels(GLContext* context) {
@@ -872,10 +862,7 @@ void gd_handle_glDrawRangeElements(GLContext* context) {
     GLsizei count = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawRangeElements(mode, start, end, count, type, indices);
+    DRAW_ELEMENTS_WRAP(glDrawRangeElements(mode, start, end, count, type, indices));
 }
 
 void gd_handle_glDrawRangeElementsBaseVertex(GLContext* context) {
@@ -886,10 +873,7 @@ void gd_handle_glDrawRangeElementsBaseVertex(GLContext* context) {
     GLenum type = ArrayBuffer_getInt(&context->inputBuffer);
     GLint basevertex = ArrayBuffer_getInt(&context->inputBuffer);
 
-    ShaderConverter_updateBoundProgram();
-    void* indices = NULL;
-    if (readUnboundVertexArrays(context, mode, count, &indices, type)) return;
-    glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, basevertex);
+    DRAW_ELEMENTS_BASE_VERTEX_WRAP(glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, basevertex));
 }
 
 void gd_handle_glEdgeFlag(GLContext* context) {
@@ -915,13 +899,20 @@ void gd_handle_glEnable(GLContext* context) {
 void gd_handle_glEnableClientState(GLContext* context) {
     GLenum array = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLVertexArrayObject_setAttribState(&currentRenderer->clientState, array, VERTEX_ATTRIB_LEGACY_ENABLED, false);
+    GLClientState* clientState = &currentRenderer->clientState;
+    clientState->needsPrepareVertexAttribsForDraw = true;
+    if (array == GL_TEXTURE_COORD_ARRAY) {
+        GLVertexArrayObject_setAttribState(clientState, TEXCOORD_ARRAY_INDEX + clientState->activeTexCoord, true);
+    }
+    else GLVertexArrayObject_setAttribState(clientState, array, true);
 }
 
 void gd_handle_glEnableVertexAttribArray(GLContext* context) {
     GLuint index = ArrayBuffer_getInt(&context->inputBuffer);
 
-    glEnableVertexAttribArray(index);
+    GLClientState* clientState = &currentRenderer->clientState;
+    GLVertexArrayObject_setAttribState(&currentRenderer->clientState, GENERIC_VERTEX_ARRAY_INDEX+index, true);
+    GLRenderer_enableVertexAttribute(currentRenderer, index);
 }
 
 void gd_handle_glEnablei(GLContext* context) {
@@ -1004,8 +995,9 @@ void gd_handle_glFenceSync(GLContext* context) {
 }
 
 void gd_handle_glFinish(GLContext* context) {
+#ifndef SKIP_GL_FINISH
     glFinish();
-
+#endif
     gl_send(context->clientRing, REQUEST_CODE_GL_FINISH, NULL, 0);
 }
 
@@ -1019,13 +1011,11 @@ void gd_handle_glFlushMappedBufferRange(GLContext* context) {
     GLsizeiptr length = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLBuffer* buffer = GLBuffer_getBound(target);
-    if (buffer) {
-        if (buffer->mappedData) {
-            void* dstData = glMapBufferRange(target, offset, length, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-            if (dstData) {
-                memcpy(dstData, buffer->mappedData + offset, length);
-                glUnmapBuffer(target);
-            }
+    if (buffer && buffer->mappedData) {
+        void* dstData = glMapBufferRange(target, offset, length, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+        if (dstData) {
+            memcpy(dstData, buffer->mappedData + offset, length);
+            glUnmapBuffer(target);
         }
     }
 
@@ -1069,43 +1059,45 @@ void gd_handle_glFramebufferRenderbuffer(GLContext* context) {
 void gd_handle_glFramebufferTexture(GLContext* context) {
     GLenum target = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum attachment = ArrayBuffer_getInt(&context->inputBuffer);
-    GLuint texture = ArrayBuffer_getInt(&context->inputBuffer);
+    GLuint textureId = ArrayBuffer_getInt(&context->inputBuffer);
     GLint level = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLenum textarget = GLTexture_getType(texture);
-    GLFramebuffer_setAttachment(target, attachment, textarget, texture, level);
+    GLTexture* texture = GLTexture_get(textureId);
+    GLFramebuffer_setAttachment(target, attachment, texture->type, texture->id, level);
 }
 
 void gd_handle_glFramebufferTexture2D(GLContext* context) {
     GLenum target = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum attachment = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum textarget = ArrayBuffer_getInt(&context->inputBuffer);
-    GLuint texture = ArrayBuffer_getInt(&context->inputBuffer);
+    GLuint textureId = ArrayBuffer_getInt(&context->inputBuffer);
     GLint level = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLFramebuffer_setAttachment(target, attachment, parseTexTarget(textarget), texture, level);
+    GLTexture* texture = GLTexture_get(textureId);
+    GLFramebuffer_setAttachment(target, attachment, parseTexTarget(textarget), texture->id, level);
 }
 
 void gd_handle_glFramebufferTexture3D(GLContext* context) {
     GLenum target = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum attachment = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum textarget = ArrayBuffer_getInt(&context->inputBuffer);
-    GLuint texture = ArrayBuffer_getInt(&context->inputBuffer);
+    GLuint textureId = ArrayBuffer_getInt(&context->inputBuffer);
     GLint level = ArrayBuffer_getInt(&context->inputBuffer);
     GLint zoffset = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLFramebuffer_setAttachment(target, attachment, parseTexTarget(textarget), texture, level);
+    GLTexture* texture = GLTexture_get(textureId);
+    GLFramebuffer_setAttachment(target, attachment, parseTexTarget(textarget), texture->id, level);
 }
 
 void gd_handle_glFramebufferTextureLayer(GLContext* context) {
     GLenum target = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum attachment = ArrayBuffer_getInt(&context->inputBuffer);
-    GLuint texture = ArrayBuffer_getInt(&context->inputBuffer);
+    GLuint textureId = ArrayBuffer_getInt(&context->inputBuffer);
     GLint level = ArrayBuffer_getInt(&context->inputBuffer);
     GLint layer = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLenum textarget = GLTexture_getType(texture);
-    GLFramebuffer_setAttachment(target, attachment, textarget, texture, level);
+    GLTexture* texture = GLTexture_get(textureId);
+    GLFramebuffer_setAttachment(target, attachment, texture->type, texture->id, level);
 }
 
 void gd_handle_glFrontFace(GLContext* context) {
@@ -1154,7 +1146,7 @@ void gd_handle_glGenProgramsARB(GLContext* context) {
     GLsizei n = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLuint programs[n];
-    for (int i = 0; i < n; i++) programs[i] = ARBProgram_create()->id;
+    for (int i = 0; i < n; i++) programs[i] = ARBProgram_create();
     gl_send(context->clientRing, REQUEST_CODE_GL_GEN_PROGRAMS_ARB, programs, sizeof(programs));
 }
 
@@ -1186,7 +1178,7 @@ void gd_handle_glGenTextures(GLContext* context) {
     GLsizei n = ArrayBuffer_getInt(&context->inputBuffer);
 
     GLuint textures[n];
-    glGenTextures(n, textures);
+    for (int i = 0; i < n; i++) textures[i] = GLTexture_create();
     gl_send(context->clientRing, REQUEST_CODE_GL_GEN_TEXTURES, textures, sizeof(textures));
 }
 
@@ -1329,8 +1321,8 @@ void gd_handle_glGetFramebufferAttachmentParameteriv(GLContext* context) {
     GLenum attachment = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLint params = 0;
-    glGetFramebufferAttachmentParameteriv(target, attachment, pname, &params);
+    GLint params;
+    GLFramebuffer_getParamsv(target, attachment, pname, &params);
     gl_send(context->clientRing, REQUEST_CODE_GL_GET_FRAMEBUFFER_ATTACHMENT_PARAMETERIV, &params, sizeof(GLint));
 }
 
@@ -1414,7 +1406,15 @@ void gd_handle_glGetObjectParameterfvARB(GLContext* context) {
 }
 
 void gd_handle_glGetObjectParameterivARB(GLContext* context) {
-    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glGetObjectParameterivARB");
+    GLuint obj = ArrayBuffer_getInt(&context->inputBuffer);
+    GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
+
+    GLint params = 0;
+    if (ShaderConverter_getProgram(obj)) {
+        ShaderConverter_getProgramiv(obj, pname, &params);
+    }
+    else ShaderConverter_getShaderiv(obj, pname, &params);
+    gl_send(context->clientRing, REQUEST_CODE_GL_GET_OBJECT_PARAMETERIV_ARB, &params, sizeof(GLint));
 }
 
 void gd_handle_glGetPixelMapfv(GLContext* context) {
@@ -1499,7 +1499,12 @@ void gd_handle_glGetQueryiv(GLContext* context) {
 }
 
 void gd_handle_glGetRenderbufferParameteriv(GLContext* context) {
-    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glGetRenderbufferParameteriv");
+    GLenum target = ArrayBuffer_getInt(&context->inputBuffer);
+    GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
+
+    GLint param;
+    glGetRenderbufferParameteriv(target, pname, &param);
+    gl_send(context->clientRing, REQUEST_CODE_GL_GET_RENDERBUFFER_PARAMETERIV, &param, sizeof(GLint));
 }
 
 void gd_handle_glGetSamplerParameterfv(GLContext* context) {
@@ -1765,7 +1770,8 @@ void gd_handle_glIsList(GLContext* context) {
 void gd_handle_glIsProgram(GLContext* context) {
     GLuint program = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLboolean result = glIsProgram(program);
+    GLClientState* clientState = &currentRenderer->clientState;
+    GLboolean result = SparseArray_indexOfKey(clientState->programs, program) >= 0 || SparseArray_indexOfKey(clientState->arbPrograms, program) >= 0;
     gl_send(context->clientRing, REQUEST_CODE_GL_IS_PROGRAM, &result, sizeof(GLboolean));
 }
 
@@ -1805,9 +1811,10 @@ void gd_handle_glIsSync(GLContext* context) {
 }
 
 void gd_handle_glIsTexture(GLContext* context) {
-    GLuint texture = ArrayBuffer_getInt(&context->inputBuffer);
+    GLuint textureId = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLboolean result = glIsTexture(texture);
+    GLTexture* texture = GLTexture_get(textureId);
+    GLboolean result = texture->id > 0 ? glIsTexture(texture->id) : GL_FALSE;
     gl_send(context->clientRing, REQUEST_CODE_GL_IS_TEXTURE, &result, sizeof(GLboolean));
 }
 
@@ -1822,18 +1829,25 @@ void gd_handle_glLightModelf(GLContext* context) {
     GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
     GLfloat param = ArrayBuffer_getFloat(&context->inputBuffer);
 
-    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glLightModelf");
+    GLfloat params[4] = {param, param, param, param};
+    GLRenderer_setLightModelParams(currentRenderer, pname, params);
 }
 
 void gd_handle_glLightModelfv(GLContext* context) {
-    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glLightModelfv");
+    // the client always sends four values (glLightModeliv is converted to glLightModelfv there)
+    GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
+    if (ArrayBuffer_available(&context->inputBuffer) < 4 * (int)sizeof(GLfloat)) return;
+    GLfloat* params = ArrayBuffer_getBytes(&context->inputBuffer, 4 * sizeof(GLfloat));
+
+    GLRenderer_setLightModelParams(currentRenderer, pname, params);
 }
 
 void gd_handle_glLightModeli(GLContext* context) {
     GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
     GLint param = ArrayBuffer_getInt(&context->inputBuffer);
 
-    println(MSG_DEBUG_UNIMPLEMENTED_FUNC, "glLightModeli");
+    GLfloat params[4] = {(GLfloat)param, (GLfloat)param, (GLfloat)param, (GLfloat)param};
+    GLRenderer_setLightModelParams(currentRenderer, pname, params);
 }
 
 void gd_handle_glLightModeliv(GLContext* context) {
@@ -2022,7 +2036,7 @@ void gd_handle_glMultiTexCoord4f(GLContext* context) {
     GLfloat q = ArrayBuffer_getFloat(&context->inputBuffer);
 
     int index = target - GL_TEXTURE0;
-    if (index < MAX_TEXCOORDS) {
+    if (index < MAX_TEXTURES) {
         float* texCoord = currentRenderer->state.texCoords[index];
         texCoord[0] = s;
         texCoord[1] = t;
@@ -2106,7 +2120,16 @@ void gd_handle_glPixelStorei(GLContext* context) {
     GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
     GLint param = ArrayBuffer_getInt(&context->inputBuffer);
 
-    if (pname != GL_PACK_ALIGNMENT && pname != GL_UNPACK_ALIGNMENT) glPixelStorei(pname, param);
+    if (pname == GL_PACK_ROW_LENGTH ||
+        pname == GL_PACK_SKIP_PIXELS ||
+        pname == GL_PACK_SKIP_ROWS ||
+        pname == GL_UNPACK_ROW_LENGTH ||
+        pname == GL_UNPACK_IMAGE_HEIGHT ||
+        pname == GL_UNPACK_SKIP_PIXELS ||
+        pname == GL_UNPACK_SKIP_ROWS ||
+        pname == GL_UNPACK_SKIP_IMAGES) {
+        glPixelStorei(pname, param);
+    }
 }
 
 void gd_handle_glPixelTransferf(GLContext* context) {
@@ -2658,6 +2681,8 @@ void gd_handle_glTexParameterfv(GLContext* context) {
     GLenum target = ArrayBuffer_getInt(&context->inputBuffer);
     GLenum pname = ArrayBuffer_getInt(&context->inputBuffer);
     int paramCount = getGLCallParamsCount(pname, NULL);
+    // a client without the GL_TEXTURE_SWIZZLE_RGBA fix sends a single value; don't read past it
+    if (ArrayBuffer_available(&context->inputBuffer) < paramCount * (int)sizeof(GLfloat)) return;
     GLfloat* params = ArrayBuffer_getBytes(&context->inputBuffer, paramCount * sizeof(GLfloat));
 
     GLRenderer_setTexParameter(currentRenderer, target, pname, params);
@@ -3246,35 +3271,21 @@ void gd_handle_glVertexAttribPointer(GLContext* context) {
     GLsizei stride = ArrayBuffer_getInt(&context->inputBuffer);
     uint64_t pointer = ArrayBuffer_getInt(&context->inputBuffer);
 
-    GLClientState* clientState = &currentRenderer->clientState;
     if (index < VERTEX_ATTRIB_COUNT) {
-        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[index];
-        if (!GLBuffer_getBound(GL_ARRAY_BUFFER) || size == GL_BGRA) {
-            vertexAttrib->type = type;
-            vertexAttrib->size = size;
-            vertexAttrib->normalized = normalized;
-            vertexAttrib->stride = stride;
-            vertexAttrib->pointer = size == GL_BGRA ? (void*)pointer : NULL;
-            vertexAttrib->boundArrayBuffer = 0;
-            GLVertexArrayObject_setAttribState(clientState, index, VERTEX_ATTRIB_ENABLED, false);
-            return;
-        }
-        else GLVertexArrayObject_setAttribState(clientState, index, VERTEX_ATTRIB_DISABLED, true);
-    }
-    else if (index >= INT32_MAX) {
-        int arrayIdx = index - INT32_MAX;
-        ShaderProgram* program = currentRenderer->clientState.program;
-        index = program->location.attributes[arrayIdx];
-        GLRenderer_enableVertexAttribute(currentRenderer, index);
-
-        GLVertexArrayObject_setAttribState(clientState, arrayIdx, VERTEX_ATTRIB_DISABLED, true);
-        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[arrayIdx];
+        GLClientState* clientState = &currentRenderer->clientState;
+        GLBuffer* arrayBuffer = GLBuffer_getBound(GL_ARRAY_BUFFER);
+        GLVertexAttrib* vertexAttrib = &clientState->vao->attribs[GENERIC_VERTEX_ARRAY_INDEX+index];
         vertexAttrib->type = type;
         vertexAttrib->size = size;
         vertexAttrib->normalized = normalized;
         vertexAttrib->stride = stride;
         vertexAttrib->pointer = (void*)pointer;
-        vertexAttrib->boundArrayBuffer = GLBuffer_getBound(GL_ARRAY_BUFFER)->id;
+        vertexAttrib->boundBuffer = arrayBuffer ? arrayBuffer->id : 0;
+
+        if ((!arrayBuffer || size == GL_BGRA) || clientState->needsPrepareVertexAttribsForDraw) {
+            clientState->needsPrepareVertexAttribsForDraw = true;
+            return;
+        }
     }
 
     glVertexAttribPointer(index, size, type, normalized, stride, (const void*)pointer);

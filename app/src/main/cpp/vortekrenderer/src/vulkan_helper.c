@@ -2,6 +2,7 @@
 
 #include "vulkan_helper.h"
 #include "dma_utils.h"
+#include "string_utils.h"
 
 #define VK_MAKE_VERSION_STR(s, v) sprintf(s, "%d.%d.%d", VK_VERSION_MAJOR(v), VK_VERSION_MINOR(v), VK_VERSION_PATCH(v))
 
@@ -9,7 +10,7 @@ DeviceMemoryInfo deviceMemoryInfo = {0};
 
 #if ENABLE_VALIDATION_LAYER
 static VkBool32 debugReportCallback(VkDebugReportFlagsEXT flags, VkDebugReportObjectTypeEXT type, uint64_t object, size_t location, int32_t messageCode, const char *pLayerPrefix, const char *pMessage, void *pUserData) {
-    println("Vulkan (%s): %s", pLayerPrefix, pMessage);
+    if (flags & VK_DEBUG_REPORT_ERROR_BIT_EXT) println("vulkan:error: %s", pMessage);
     return VK_FALSE;
 }
 #endif
@@ -29,21 +30,34 @@ static bool isExternalMemoryHandleTypeSupported(VkPhysicalDevice physicalDevice,
 }
 
 static void setupExposedDeviceExtensions(VkContext* context) {
-    if (!context->engineName) return;
-
+#define COMMON_DISABLED_EXTENSIONS "VK_EXT_hdr_metadata", "VK_EXT_swapchain_maintenance1", "VK_EXT_graphics_pipeline_library"
     ArrayList_free(context->disabledDeviceExtensions, true);
     context->disabledDeviceExtensions = NULL;
 
-    if (strcmp(context->engineName, "mesa zink") == 0) {
-        const char* disabledDeviceExtensions[] = {"VK_EXT_extended_dynamic_state", "VK_EXT_color_write_enable", "VK_KHR_push_descriptor"};
-        ArrayList_free(context->exposedDeviceExtensions, true);
+    if (context->engineID == VK_ENGINE_ID_DXVK) {
+        bool isMaliDevice = context->driverID == VK_DRIVER_ID_ARM_PROPRIETARY;
+        bool isXclipseDevice = context->driverID == VK_DRIVER_ID_SAMSUNG_PROPRIETARY;
+        bool isAdrenoDevice = context->driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
+        if ((isMaliDevice || isXclipseDevice) && context->engineVersion < MAKE_ENGINE_VERSION(2, 0, 0)) {
+            const char* disabledDeviceExtensions[] = {"VK_EXT_extended_dynamic_state", "VK_EXT_extended_dynamic_state2", "VK_EXT_extended_dynamic_state3", COMMON_DISABLED_EXTENSIONS};
+            context->disabledDeviceExtensions = ArrayList_fromStrings(disabledDeviceExtensions, ARRAY_SIZE(disabledDeviceExtensions));
+        }
+        else if (isAdrenoDevice) {
+            const char* disabledDeviceExtensions[] = {"VK_KHR_shader_float_controls", COMMON_DISABLED_EXTENSIONS};
+            context->disabledDeviceExtensions = ArrayList_fromStrings(disabledDeviceExtensions, ARRAY_SIZE(disabledDeviceExtensions));
+        }
+        else {
+            const char* disabledDeviceExtensions[] = {COMMON_DISABLED_EXTENSIONS};
+            context->disabledDeviceExtensions = ArrayList_fromStrings(disabledDeviceExtensions, ARRAY_SIZE(disabledDeviceExtensions));
+        }
+    }
+    else if (context->engineID == VK_ENGINE_ID_ZINK) {
+        const char* disabledDeviceExtensions[] = {"VK_EXT_extended_dynamic_state", "VK_EXT_extended_dynamic_state2", "VK_EXT_extended_dynamic_state3", "VK_EXT_color_write_enable", "VK_KHR_push_descriptor"};
         context->disabledDeviceExtensions = ArrayList_fromStrings(disabledDeviceExtensions, ARRAY_SIZE(disabledDeviceExtensions));
+        ArrayList_free(context->exposedDeviceExtensions, true);
         context->exposedDeviceExtensions = ArrayList_fromStrings(globalExposedDeviceExtensions, ARRAY_SIZE(globalExposedDeviceExtensions));
     }
-    else if (strcmp(context->engineName, "DXVK") == 0) {
-        const char* disabledDeviceExtensions[] = {"VK_KHR_shader_float_controls", "VK_EXT_hdr_metadata", "VK_EXT_swapchain_maintenance1"};
-        context->disabledDeviceExtensions = ArrayList_fromStrings(disabledDeviceExtensions, ARRAY_SIZE(disabledDeviceExtensions));
-    }
+#undef COMMON_DISABLED_EXTENSIONS
 }
 
 void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplicationInfo* applicationInfo) {
@@ -72,18 +86,40 @@ void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplica
         deviceMemoryInfo.maxAllocationSize = maxHeapSize * 2 / 3;
     }
 
+    VkPhysicalDeviceDriverProperties driverProperties = {0};
+    driverProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+    VkPhysicalDeviceProperties2 properties2 = {0};
+    properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties2.pNext = &driverProperties;
+    vulkanWrapper.vkGetPhysicalDeviceProperties2(physicalDevices[0], &properties2);
+    context->driverID = driverProperties.driverID;
+
     context->hasExternalMemoryFd = isExternalMemoryHandleTypeSupported(physicalDevices[0], VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT);
     context->hasExternalMemoryDMABuf = isExternalMemoryHandleTypeSupported(physicalDevices[0], VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
 
-    MEMFREE(context->engineName);
-    context->engineName = applicationInfo && applicationInfo->pEngineName ? strdup(applicationInfo->pEngineName) : NULL;
+    if (applicationInfo) {
+        if (applicationInfo->pEngineName) {
+            context->engineID = VK_ENGINE_ID_UNKNOWN;
+            if (stristr(applicationInfo->pEngineName, "dxvk")) {
+                context->engineID = VK_ENGINE_ID_DXVK;
+            }
+            else if (stristr(applicationInfo->pEngineName, "vkd3d")) {
+                context->engineID = VK_ENGINE_ID_VKD3D;
+            }
+            else if (stristr(applicationInfo->pEngineName, "zink")) {
+                context->engineID = VK_ENGINE_ID_ZINK;
+            }
+
+        }
+        context->engineVersion = applicationInfo->engineVersion;
+    }
 
     setupExposedDeviceExtensions(context);
 
 #if ENABLE_VALIDATION_LAYER
     VkDebugReportCallbackCreateInfoEXT debugCreateInfo = {0};
     debugCreateInfo.sType = VK_STRUCTURE_TYPE_DEBUG_REPORT_CREATE_INFO_EXT;
-    debugCreateInfo.flags = VK_DEBUG_REPORT_ERROR_BIT_EXT | VK_DEBUG_REPORT_WARNING_BIT_EXT | VK_DEBUG_REPORT_PERFORMANCE_WARNING_BIT_EXT;
+    debugCreateInfo.flags = VK_DEBUG_REPORT_ERROR_BIT_EXT;
     debugCreateInfo.pfnCallback = debugReportCallback;
 
     vulkanWrapper.vkCreateDebugReportCallback(instance, &debugCreateInfo, NULL, &context->debugReportCallback);
@@ -110,7 +146,7 @@ void initVulkanDevice(VkContext* context, VkPhysicalDevice physicalDevice, VkDev
     VkPhysicalDeviceFeatures supportedFeatures = {0};
     vulkanWrapper.vkGetPhysicalDeviceFeatures(physicalDevice, &supportedFeatures);
 
-    if (!context->textureDecoder) context->textureDecoder = TextureDecoder_create(context, &supportedFeatures);
+    if (!context->textureDecoder) context->textureDecoder = TextureDecoder_create(context, physicalDevice, device, &supportedFeatures);
     if (!context->shaderInspector) context->shaderInspector = ShaderInspector_create(context, physicalDevice, &supportedFeatures);
     if (context->textureDecoder) context->textureDecoder->threadPool = context->threadPool;
 }
@@ -153,7 +189,7 @@ void injectExtensions(VkContext* context, char*** extensions, uint32_t* extensio
             if (!skipped[i]) newExtensionCount++;
         }
 
-        char** newExtensions = vt_alloc(&context->memoryPool, newExtensionCount * sizeof(char*));
+        char** newExtensions = mp_alloc(&context->memoryPool, newExtensionCount * sizeof(char*));
         for (int i = 0, j = 0; i < oldExtensionCount; i++) if (!skipped[i]) newExtensions[j++] = oldExtensions[i];
 
         *extensions = newExtensions;
@@ -176,10 +212,10 @@ void injectExtensions(VkContext* context, char*** extensions, uint32_t* extensio
 
     if (newExtensionCount == *extensionCount) return;
 
-    char** newExtensions = vt_alloc(&context->memoryPool, newExtensionCount * sizeof(char*));
+    char** newExtensions = mp_alloc(&context->memoryPool, newExtensionCount * sizeof(char*));
     for (int i = 0, j = 0; i < extraExtensionCount; i++) {
         if (!founds[i]) {
-            char* value = vt_alloc(&context->memoryPool, strlen(extraExtensions[i]) + 1);
+            char* value = mp_alloc(&context->memoryPool, strlen(extraExtensions[i]) + 1);
             strcpy(value, extraExtensions[i]);
             newExtensions[(*extensionCount) + j++] = value;
         }
@@ -210,7 +246,7 @@ void injectExtensions2(VkContext* context, VkExtensionProperties** extensions, u
             if (!skipped[i]) newExtensionCount++;
         }
 
-        VkExtensionProperties* newExtensions = vt_alloc(&context->memoryPool, newExtensionCount * sizeof(VkExtensionProperties));
+        VkExtensionProperties* newExtensions = mp_alloc(&context->memoryPool, newExtensionCount * sizeof(VkExtensionProperties));
         for (int i = 0, j = 0; i < oldExtensionCount; i++) {
             if (!skipped[i]) memcpy(&newExtensions[j++], &oldExtensions[i], sizeof(VkExtensionProperties));
         }
@@ -235,7 +271,7 @@ void injectExtensions2(VkContext* context, VkExtensionProperties** extensions, u
 
     if (newExtensionCount == *extensionCount) return;
 
-    VkExtensionProperties* newExtensions = vt_alloc(&context->memoryPool, newExtensionCount * sizeof(VkExtensionProperties));
+    VkExtensionProperties* newExtensions = mp_alloc(&context->memoryPool, newExtensionCount * sizeof(VkExtensionProperties));
     for (int i = 0, j = 0; i < extraExtensionCount; i++) {
         if (!founds[i]) {
             VkExtensionProperties* properties = &newExtensions[(*extensionCount) + j++];
@@ -303,7 +339,7 @@ VkExtensionProperties* getExposedDeviceExtensionProperties(VkContext* context, V
     if (result != VK_SUCCESS) return NULL;
 
     int dstPropertyCount = context->exposedDeviceExtensions ? context->exposedDeviceExtensions->size : srcPropertyCount;
-    VkExtensionProperties* dstProperties = vt_alloc(&context->memoryPool, dstPropertyCount * sizeof(VkExtensionProperties));
+    VkExtensionProperties* dstProperties = mp_alloc(&context->memoryPool, dstPropertyCount * sizeof(VkExtensionProperties));
     *propertyCount = 0;
 
     for (int i = 0, j; i < dstPropertyCount; i++) {
@@ -391,6 +427,17 @@ void checkDeviceProperties(VkContext* context, VkPhysicalDeviceProperties* prope
                 vulkan12Properties->shaderDenormPreserveFloat32 = VK_FALSE;
                 vulkan12Properties->shaderDenormPreserveFloat64 = VK_FALSE;
             }
+        }
+    }
+
+    if (context->engineID == VK_ENGINE_ID_VKD3D) {
+        VkPhysicalDeviceVulkan11Properties* vulkan11Properties = findNextVkStructure(pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES);
+        if (vulkan11Properties) BITMASK_UNSET(vulkan11Properties->subgroupSupportedOperations, VK_SUBGROUP_FEATURE_BALLOT_BIT);
+
+        VkPhysicalDeviceVulkan13Properties* vulkan13Properties = findNextVkStructure(pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES);
+        if (vulkan13Properties) {
+            vulkan13Properties->storageTexelBufferOffsetSingleTexelAlignment = VK_TRUE;
+            vulkan13Properties->uniformTexelBufferOffsetSingleTexelAlignment = VK_TRUE;
         }
     }
 

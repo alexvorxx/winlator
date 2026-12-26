@@ -5,36 +5,56 @@ static GLuint maxProgramId = 1;
 
 enum Inst {INST_NONE, INST_ABS, INST_ADD, INST_ARL, INST_CMP, INST_COS, INST_DP3, INST_DP4, INST_DPH, INST_DST, INST_EX2, INST_EXP, INST_FLR, INST_FRC, INST_KIL, INST_LG2, INST_LIT, INST_LOG, INST_LRP, INST_MAD, INST_MAX, INST_MIN, INST_MOV, INST_MUL, INST_POW, INST_RCP, INST_RSQ, INST_SCS, INST_SGE, INST_SIN, INST_SLT, INST_SUB, INST_SWZ, INST_TEX, INST_TXB, INST_TXP, INST_XPD};
 
+#define TYPE_QUALIFIER_ADDRESS 1
+#define TYPE_QUALIFIER_ATTRIB 2
+#define TYPE_QUALIFIER_PARAM 3
+#define TYPE_QUALIFIER_TEMP 4
+#define TYPE_QUALIFIER_ALIAS 5
+#define TYPE_QUALIFIER_OUTPUT 6
+
 struct ReservedGLName {
     char* name;
     char* replace;
     bool suffixUnit;
+    GLenum type;
 };
 
 typedef struct ASMSource {
     char* string;
-    int length;
     ArrayMap variables;
+    IntArray genericAttribs;
+    GLenum type;
+    char samplerTypes[MAX_TEXTURES];
+    uint8_t maxTexCoords;
+    uint32_t options;
+    uint16_t programEnvArraySize;
+    uint16_t programLocalArraySize;
 } ASMSource;
 
-#define TYPE_QUALIFIER_ADDRESS 1
-#define TYPE_QUALIFIER_ATTRIB 2
-#define TYPE_QUALIFIER_PARAM 3
-#define TYPE_QUALIFIER_ALIAS 4
-#define TYPE_QUALIFIER_OUTPUT 5
-
 static struct ReservedGLName reservedGLNames[] = {
-    {"program.env", "gd_ProgramEnv", false},
-    {"program.local", "gd_ProgramLocal", false},
-    {"vertex.position", "gd_Vertex", false},
-    {"vertex.normal", "gd_Normal", false},
-    {"vertex.color", "gd_Color", false},
-    {"vertex.texcoord", "gd_MultiTexCoord", true},
-    {"fragment.texcoord", "gd_TexCoord", true},
-    {"texture", "gd_Texture", true},
-    {"result.position", "gl_Position", false},
-    {"result.color", "gd_FragColor", false},
-    {"result.texcoord", "gd_TexCoord", true}
+    {"program.env", "gd_ProgramEnv0", false, GL_VERTEX_PROGRAM_ARB},
+    {"program.local", "gd_ProgramLocal0", false, GL_VERTEX_PROGRAM_ARB},
+    {"program.env", "gd_ProgramEnv1", false, GL_FRAGMENT_PROGRAM_ARB},
+    {"program.local", "gd_ProgramLocal1", false, GL_FRAGMENT_PROGRAM_ARB},
+    {"vertex.position", "gd_Vertex", false, GL_VERTEX_PROGRAM_ARB},
+    {"vertex.normal", "vec4(gd_Normal, 1.0)", false, GL_VERTEX_PROGRAM_ARB},
+    {"vertex.color.primary", "gd_Color", false, GL_VERTEX_PROGRAM_ARB},
+    {"vertex.color", "gd_Color", false, GL_VERTEX_PROGRAM_ARB},
+    {"vertex.texcoord", "gd_MultiTexCoord", true, GL_VERTEX_PROGRAM_ARB},
+    {"fragment.texcoord", "gd_TexCoord", true, GL_FRAGMENT_PROGRAM_ARB},
+    {"texture", "gd_Texture", true, GL_FRAGMENT_PROGRAM_ARB},
+    {"result.position", "gl_Position", false, GL_VERTEX_PROGRAM_ARB},
+    {"result.color.primary", "gd_FrontColor", false, GL_VERTEX_PROGRAM_ARB},
+    {"result.color", "gd_FrontColor", false, GL_VERTEX_PROGRAM_ARB},
+    {"result.color", "gd_FragColor", false, GL_FRAGMENT_PROGRAM_ARB},
+    {"result.texcoord", "gd_TexCoord", true, GL_VERTEX_PROGRAM_ARB},
+    {"fragment.color.primary", "gd_FrontColor", false, GL_FRAGMENT_PROGRAM_ARB},
+    {"fragment.color", "gd_FrontColor", false, GL_FRAGMENT_PROGRAM_ARB},
+    {"fragment.position", "gl_FragCoord", false, GL_FRAGMENT_PROGRAM_ARB},
+    {"vertex.attrib", "gd_GenericAttrib", true, GL_VERTEX_PROGRAM_ARB},
+    {"state.matrix.modelview.row", "gd_ModelViewMatrix", false, GL_VERTEX_PROGRAM_ARB},
+    {"state.matrix.projection.row", "gd_ProjectionMatrix", false, GL_VERTEX_PROGRAM_ARB},
+    {"state.matrix.mvp.row", "gd_ModelViewProjectionMatrix", false, GL_VERTEX_PROGRAM_ARB}
 };
 
 static void getInstructionMap(ArrayMap* instructionMap) {
@@ -44,12 +64,36 @@ static void getInstructionMap(ArrayMap* instructionMap) {
     }
 }
 
-static void extractInstOperands(char* line, ArrayList* operands) {
+static ARBUniform* parseARBUniform(char* string) {
+    ARBUniform* uniform = calloc(1, sizeof(ARBUniform));
+    uniform->location = -1;
+    if (strstr(string, "vec4")) {
+        uniform->type = ARB_UNIFORM_TYPE_CONST;
+        char* start = strrchr(string, '(');
+        if (start) sscanf(start, "(%f, %f, %f, %f)", &uniform->value[0], &uniform->value[1], &uniform->value[2], &uniform->value[3]);
+    }
+    else {
+        int index;
+        if (sscanf(string, "gd_ProgramLocal0[%d]", &index) ||
+            sscanf(string, "gd_ProgramLocal1[%d]", &index)) {
+            uniform->type = ARB_UNIFORM_TYPE_PROGRAM_LOCAL;
+        }
+        else if (sscanf(string, "gd_ProgramEnv0[%d]", &index) ||
+                 sscanf(string, "gd_ProgramEnv1[%d]", &index)) {
+            uniform->type = ARB_UNIFORM_TYPE_PROGRAM_ENV;
+        }
+        uniform->index = index;
+    }
+    free(string);
+    return uniform;
+}
+
+static void extractInstOperands(char* line, ArrayList* result) {
     char* chr = line;
     int groupCount = 0;
     int nameStart = -1;
 
-    while (*chr) {
+    while (1) {
         if (*chr == '{') {
             groupCount++;
             if (groupCount > 0 && nameStart == -1) nameStart = chr - line;
@@ -61,19 +105,19 @@ static void extractInstOperands(char* line, ArrayList* operands) {
             nameStart = chr - line;
         }
 
-        if (((*chr == ',' || *chr == ';') && groupCount == 0) && nameStart != -1) {
+        if (((*chr == ',' || *chr == '\0') && groupCount == 0) && nameStart != -1) {
             int nameEnd = chr - line;
             while (isspace(line[nameEnd-1])) nameEnd--;
-            ArrayList_add(operands, substr(line, nameStart, nameEnd - nameStart));
+            ArrayList_add(result, substr(line, nameStart, nameEnd - nameStart));
             nameStart = -1;
         }
 
-        if (*chr == ';') break;
+        if (*chr == '\0') break;
         chr++;
     }
 }
 
-static void extractArrayVariableParams(char* line, ArrayList* params) {
+static void extractArrayVariableParams(char* line, ArrayList* result) {
     char* chr = line;
     int groupCount = 0;
     int nameStart = -1;
@@ -93,7 +137,7 @@ static void extractArrayVariableParams(char* line, ArrayList* params) {
         if (((*chr == ',' && groupCount == 1) || (*chr == '}' && groupCount == 0)) && nameStart != -1) {
             int nameEnd = chr - line;
             while (isspace(line[nameEnd-1])) nameEnd--;
-            ArrayList_add(params, substr(line, nameStart, nameEnd - nameStart));
+            ArrayList_add(result, substr(line, nameStart, nameEnd - nameStart));
             nameStart = -1;
         }
 
@@ -120,86 +164,137 @@ static bool extractVariableArrayRangeIndex(char* operand, int* range) {
     return range[0] >= 0 && range[1] >= 0;
 }
 
-static void parseInstOperand(char* operand, ASMSource* asmSource, ArrayBuffer* shaderCode) {
+static void parseInstOperand(char* operand, ASMSource* asmSource, bool isDataTypeQualifier, ArrayBuffer* result) {
     if (operand[0] == '{') {
         ArrayList params = {0};
         extractArrayVariableParams(operand, &params);
 
-        ArrayBuffer_putString(shaderCode, "vec4(");
+        ArrayBuffer_putString(result, "vec4(");
         for (int i = 0; i < params.size; i++) {
             char* elementValue = params.elements[i];
-            if (i > 0) ArrayBuffer_putString(shaderCode, ", ");
-            parseInstOperand(elementValue, asmSource, shaderCode);
+            if (i > 0) ArrayBuffer_putString(result, ", ");
+            parseInstOperand(elementValue, asmSource, isDataTypeQualifier, result);
         }
-        ArrayBuffer_putString(shaderCode, ")");
+
+        if (params.size == 1) {
+            ArrayBuffer_putString(result, ", 0.0, 0.0, 1.0)");
+        }
+        else if (params.size == 2) {
+            ArrayBuffer_putString(result, ", 0.0, 1.0)");
+        }
+        else if (params.size == 3) {
+            ArrayBuffer_putString(result, ", 1.0)");
+        }
+        else ArrayBuffer_put(result, ')');
         ArrayList_free(&params, true);
     }
     else {
-        char* semicolon = strchr(operand, ';');
-        int nameEnd = -1;
-        char oldChar;
-        if (semicolon) {
-            nameEnd = semicolon - operand;
-            while (isspace(operand[nameEnd-1])) nameEnd--;
-            oldChar = operand[nameEnd];
-            operand[nameEnd] = '\0';
-        }
-
         if (is_int(operand)) {
-            ArrayBuffer_putString(shaderCode, "%s.0", operand);
+            ArrayBuffer_putString(result, "%s.0", operand);
         }
         else if (is_float(operand)) {
-            ArrayBuffer_putString(shaderCode, operand);
+            ArrayBuffer_putString(result, operand);
+        }
+        else if (strcmp(operand, "1D") == 0 ||
+                 strcmp(operand, "2D") == 0 ||
+                 strcmp(operand, "3D") == 0 ||
+                 strcmp(operand, "CUBE") == 0) {
+            ArrayBuffer_putString(result, operand);
         }
         else {
             MARK_VARIABLE_NAME(operand);
-            void* variableType = ArrayMap_get(&asmSource->variables, operand);
+            ARBVariable* variable = ArrayMap_get(&asmSource->variables, operand);
             UNMARK_VARIABLE_NAME(operand);
 
-            if (variableType) {
-                ArrayBuffer_putString(shaderCode, operand);
+            if (variable) {
+                if (variable->type == TYPE_QUALIFIER_PARAM) {
+                    char newName[64];
+                    sprintf(newName, "%s%u", variable->name, indexOfGLTarget(asmSource->type));
+                    operand = strwrd_replace(variable->name, newName, strdup(operand));
+                    ArrayBuffer_putString(result, operand);
+                    free(operand);
+                }
+                else if (variable->type == TYPE_QUALIFIER_OUTPUT ||
+                         variable->type == TYPE_QUALIFIER_ALIAS) {
+                    operand = strwrd_replace(variable->name, variable->value, strdup(operand));
+                    ArrayBuffer_putString(result, operand);
+                    free(operand);
+                }
+                else ArrayBuffer_putString(result, operand);
             }
             else {
                 for (int i = 0; i < ARRAY_SIZE(reservedGLNames); i++) {
-                    if (cstartswith(reservedGLNames[i].name, operand)) {
-                        if (cstartswith("program.", operand)) {
+                    if (reservedGLNames[i].type != asmSource->type) continue;
+                    char* name = operand;
+                    bool isSigned = name[0] == '-';
+                    if (isSigned) name++;
+                    if (cstartswith(reservedGLNames[i].name, name)) {
+                        const char* sign = isSigned ? "-" : "";
+                        if (cstartswith("program.", name)) {
                             int range[2];
                             if (extractVariableArrayRangeIndex(operand, range)) {
                                 for (int j = range[0]; j <= range[1]; j++) {
-                                    if (j > range[0]) ArrayBuffer_putString(shaderCode, ", ");
-                                    ArrayBuffer_putString(shaderCode, "%s[%d]", reservedGLNames[i].replace, j);
+                                    if (j > range[0]) ArrayBuffer_putString(result, ", ");
+                                    ArrayBuffer_putString(result, "%s%s[%d]", sign, reservedGLNames[i].replace, j);
                                 }
-                                continue;
+                            }
+                            else {
+                                if (!isDataTypeQualifier) {
+                                    int index = extractVariableArrayIndex(operand);
+                                    if (cstartswith("program.local", name)) {
+                                        asmSource->programLocalArraySize = MAX(asmSource->programLocalArraySize, index+1);
+                                    }
+                                    else if (cstartswith("program.env", name)) {
+                                        asmSource->programEnvArraySize = MAX(asmSource->programEnvArraySize, index+1);
+                                    }
+                                }
+                                ArrayBuffer_putString(result, "%s%s%s", sign, reservedGLNames[i].replace, name + strlen(reservedGLNames[i].name));
                             }
                         }
+                        else if (reservedGLNames[i].suffixUnit) {
+                            int index = MAX(extractVariableArrayIndex(operand), 0);
+                            if (strstr(reservedGLNames[i].name, "vertex.attrib")) {
+                                index += GENERIC_VERTEX_ARRAY_INDEX;
+                                if (IntArray_indexOf(&asmSource->genericAttribs, index) == -1) IntArray_add(&asmSource->genericAttribs, index);
+                            }
 
-                        if (reservedGLNames[i].suffixUnit) {
-                            int index = extractVariableArrayIndex(operand);
-                            ArrayBuffer_putString(shaderCode, "%s%d", reservedGLNames[i].replace, MAX(index, 0));
+                            ArrayBuffer_putString(result, "%s%s%d", sign, reservedGLNames[i].replace, index);
+                            if (strstr(reservedGLNames[i].name, "texcoord")) {
+                                asmSource->maxTexCoords = MAX(asmSource->maxTexCoords, index + 1);
+                            }
+
+                            char* bracket = strchr(operand, '[');
+                            if (bracket) {
+                                char* dot = strchr(bracket, '.');
+                                if (dot) ArrayBuffer_putString(result, "%s", dot);
+                            }
                         }
-                        else ArrayBuffer_putString(shaderCode, "%s%s", reservedGLNames[i].replace, operand + strlen(reservedGLNames[i].name));
+                        else ArrayBuffer_putString(result, "%s%s%s", sign, reservedGLNames[i].replace, name + strlen(reservedGLNames[i].name));
+                        break;
                     }
                 }
             }
         }
-
-        if (nameEnd != -1) operand[nameEnd] = oldChar;
     }
 }
 
-static void parseDataTypeQualifier(int type, char* line, ASMSource* asmSource, ArrayBuffer* shaderCode) {
+static void parseDataTypeQualifier(int type, char* line, ASMSource* asmSource, ArrayBuffer* result) {
     char* wordEnd = NULL;
     char* wordStart = strwrd(line, NULL, &wordEnd);
 
+    ARBVariable* variable = NULL;
     if (wordStart) {
         char oldChar = *wordEnd;
         *wordEnd = '\0';
-        ArrayBuffer_putString(shaderCode, "vec4 %s", wordStart);
-        ArrayMap_put(&asmSource->variables, strdup(wordStart), (void*)(uint64_t)type);
+        if (result) ArrayBuffer_putString(result, "%s %s", type == TYPE_QUALIFIER_ADDRESS ? "ivec4" : "vec4", wordStart);
+        variable = calloc(1, sizeof(ARBVariable));
+        variable->name = strdup(wordStart);
+        variable->type = type;
         *wordEnd = oldChar;
     }
     else return;
 
+    if (wordEnd) wordEnd = ltrim(wordEnd);
     int arraySize = wordEnd && wordEnd[0] == '[' ? extractVariableArrayIndex(line) : 0;
     char* operand = strchr(line, '=');
     if (operand && ++operand) {
@@ -208,33 +303,76 @@ static void parseDataTypeQualifier(int type, char* line, ASMSource* asmSource, A
             ArrayList params = {0};
             extractArrayVariableParams(operand, &params);
             if (arraySize == INT32_MAX) arraySize = params.size;
+            variable->arraySize = arraySize;
 
-            ArrayBuffer_putString(shaderCode, "[%d] = vec4[%d](", arraySize, arraySize);
+            if (result) ArrayBuffer_putString(result, "[%d] = vec4[%d](", arraySize, arraySize);
             for (int i = 0; i < params.size; i++) {
                 char* elementValue = params.elements[i];
-                if (i > 0) ArrayBuffer_putString(shaderCode, ", ");
-                parseInstOperand(elementValue, asmSource, shaderCode);
+                if (type == TYPE_QUALIFIER_PARAM) {
+                    if (strstr(elementValue, "..")) {
+                        ArrayBuffer string = {0};
+                        parseInstOperand(elementValue, asmSource, true, &string);
+                        ArrayBuffer_put(&string, '\0');
+                        ArrayList strings = {0};
+                        extractInstOperands(string.buffer, &strings);
+
+                        ArrayBuffer_free(&string);
+                        for (int j = 0; j < strings.size; j++) ArrayList_add(&variable->uniforms, parseARBUniform(strings.elements[j]));
+                        ArrayList_free(&strings, false);
+                    }
+                    else {
+                        ArrayBuffer string = {0};
+                        parseInstOperand(elementValue, asmSource, true, &string);
+                        ArrayBuffer_put(&string, '\0');
+                        ArrayList_add(&variable->uniforms, parseARBUniform(string.buffer));
+                    }
+                }
+                else {
+                    if (i > 0) ArrayBuffer_putString(result, ", ");
+                    parseInstOperand(elementValue, asmSource, true, result);
+                }
             }
-            ArrayBuffer_putString(shaderCode, ")");
+            if (result) ArrayBuffer_put(result, ')');
             ArrayList_free(&params, true);
         }
         else {
-            ArrayBuffer_putString(shaderCode, " = vec4(");
-            parseInstOperand(operand, asmSource, shaderCode);
-            ArrayBuffer_putString(shaderCode, ")");
+            if (type == TYPE_QUALIFIER_PARAM) {
+                ArrayBuffer string = {0};
+                ArrayBuffer_putString(&string, "vec4(");
+                parseInstOperand(operand, asmSource, true, &string);
+                ArrayBuffer_put(&string, ')');
+                ArrayBuffer_put(&string, '\0');
+                ArrayList_add(&variable->uniforms, parseARBUniform(string.buffer));
+            }
+            else if (type == TYPE_QUALIFIER_OUTPUT || type == TYPE_QUALIFIER_ALIAS) {
+                ArrayBuffer string = {0};
+                parseInstOperand(operand, asmSource, true, &string);
+                ArrayBuffer_put(&string, '\0');
+                variable->value = string.buffer;
+            }
+            else {
+                ArrayBuffer_putString(result, " = vec4(");
+                parseInstOperand(operand, asmSource, true, result);
+                ArrayBuffer_put(result, ')');
+            }
         }
     }
 
-    ArrayBuffer_putString(shaderCode, ";\n");
+    if (result) ArrayBuffer_putString(result, ";\n");
+    if (wordEnd && wordEnd[0] == ',') parseDataTypeQualifier(type, wordEnd + 1, asmSource, result);
+    ArrayMap_put(&asmSource->variables, variable->name, variable);
 }
 
-static char* getOperandVectorType(char* operand) {
+static char* getOperandTypeInfo(char* operand, char* mask, int* componentStart) {
     for (int i = 0; i < ARRAY_SIZE(reservedGLNames); i++) {
-        if (cstartswith(reservedGLNames[i].name, operand)) return NULL;
+        if (cstartswith(reservedGLNames[i].name, operand) && strchr(reservedGLNames[i].name, '.')) {
+            operand = strchr(operand, '.') + 1;
+            break;
+        }
     }
 
     char* dot = strrchr(operand, '.');
-    if (!dot) return NULL;
+    if (!dot) goto error;
     char* component = dot + 1;
 
     int componentCount = 0;
@@ -251,157 +389,280 @@ static char* getOperandVectorType(char* operand) {
             case 'a':
             case 's':
             case 't':
+            case 'p':
             case 'q':
+                if (mask) mask[componentCount] = *component;
                 componentCount++;
                 break;
             default:
-                return NULL;
+                goto error;
         }
         component++;
     }
 
+    char* componentType = NULL;
     switch (componentCount) {
         case 1:
-            return "float";
+            componentType = "float";
+            break;
         case 2:
-            return "vec2";
+            componentType = "vec2";
+            break;
         case 3:
-            return "vec3";
+            componentType = "vec3";
+            break;
         case 4:
-            return "vec4";
+            componentType = "vec4";
+            break;
         default:
-            return NULL;
+            goto error;
+    }
+
+    if (componentStart) *componentStart = dot - operand;
+    if (mask) mask[componentCount] = '\0';
+    return componentType;
+error:
+    if (mask) mask[0] = '\0';
+    if (componentStart) *componentStart = -1;
+    return NULL;
+}
+
+static void checkSourceSwizzle(ArrayList* operands) {
+    for (int i = 1; i < operands->size; i++) {
+        int componentStart;
+        char* operand = operands->elements[i];
+        char srcMask[6] = {0};
+        char* srcType = getOperandTypeInfo(operand, srcMask, &componentStart);
+        if (!srcType) continue;
+        operand[componentStart] = '\0';
+
+        uint8_t srcComponentCount = strlen(srcMask);
+        char lastComponent = srcMask[srcComponentCount-1];
+        for (int j = srcComponentCount; j < 4; j++) srcMask[j] = lastComponent;
+        srcMask[4] = '\0';
+
+        char* string;
+        asprintf(&string, "%s.%s", operand, srcMask);
+        free(operands->elements[i]);
+        operands->elements[i] = string;
     }
 }
 
-static void iterateASMLine(char* line, ArrayMap* instructionMap, ASMSource* asmSource, ArrayBuffer* shaderCode) {
-    line = ltrim(line);
-    char* chr = line;
+static void iterateASMCodeLines(ArrayMap* instructionMap, ASMSource* asmSource, ArrayBuffer* shaderCode) {
+    if (!cstartswith("!!ARBvp1.0", asmSource->string) &&
+        !cstartswith("!!ARBfp1.0", asmSource->string)) return;
+
+    char* asmString = strdup(asmSource->string + 10);
+    char* chr = asmString;
     int wordStart = -1;
 
-    while (*chr) {
-        if (*chr == ';') {
-            iterateASMLine(line + 1, instructionMap, asmSource, shaderCode);
-            break;
+    while (1) {
+        if (*chr == '#') {
+            while (*chr && *chr != '\n') chr++;
         }
+        if (*chr == '\n') *chr = '\t';
 
-        if (isupper(*chr) || (wordStart != -1 && isdigit(*chr))) {
-            if (wordStart == -1) wordStart = chr - line;
+        if (isupper(*chr) || (wordStart != -1 && (isdigit(*chr) || *chr == '_'))) {
+            if (wordStart == -1) wordStart = chr - asmString;
         }
         else if (wordStart != -1) {
-            char* word = line + wordStart;
+            char* word = asmString + wordStart;
 
             char oldChar = *chr;
             *chr = '\0';
 
-            if (strcmp(word, "ADDRESS") == 0 ||
-                strcmp(word, "TEMP") == 0) {
+            MARK_END_LINE(chr + 1);
+
+            if (strcmp(word, "ADDRESS") == 0) {
                 parseDataTypeQualifier(TYPE_QUALIFIER_ADDRESS, chr + 1, asmSource, shaderCode);
+            }
+            else if (strcmp(word, "TEMP") == 0) {
+                parseDataTypeQualifier(TYPE_QUALIFIER_TEMP, chr + 1, asmSource, shaderCode);
             }
             else if (strcmp(word, "ATTRIB") == 0) {
                 parseDataTypeQualifier(TYPE_QUALIFIER_ATTRIB, chr + 1, asmSource, shaderCode);
             }
             else if (strcmp(word, "PARAM") == 0) {
-                parseDataTypeQualifier(TYPE_QUALIFIER_PARAM, chr + 1, asmSource, shaderCode);
+                parseDataTypeQualifier(TYPE_QUALIFIER_PARAM, chr + 1, asmSource, NULL);
             }
             else if (strcmp(word, "OUTPUT") == 0) {
-                parseDataTypeQualifier(TYPE_QUALIFIER_OUTPUT, chr + 1, asmSource, shaderCode);
+                parseDataTypeQualifier(TYPE_QUALIFIER_OUTPUT, chr + 1, asmSource, NULL);
             }
             else if (strcmp(word, "ALIAS") == 0) {
-                println("gladio: unimplemented asm type qualifier ALIAS");
+                parseDataTypeQualifier(TYPE_QUALIFIER_ALIAS, chr + 1, asmSource, NULL);
+            }
+            else if (strcmp(word, "END") == 0) {
+                UNMARK_END_LINE(chr + 1);
+                *chr = oldChar;
+                break;
+            }
+            else if (strcmp(word, "OPTION") == 0) {
+                const char* option = chr + 1;
+                if (strcmp(option, "ARB_position_invariant") == 0) {
+                    BITMASK_SET(asmSource->options, ARB_OPTION_POSITION_INVARIANT);
+                }
+                else println("gladio: unimplemented statement OPTION: %s", option);
             }
             else {
+                char* underline = strchr(word, '_');
+                uint8_t saturate = 0;
+                if (underline) {
+                    underline[0] = '\0';
+                    if (cstartswith("SAT", underline + 1)) saturate = 1;
+                    else if (cstartswith("SSAT", underline + 1)) saturate = 2;
+                }
+
                 void* value = ArrayMap_get(instructionMap, word);
+                if (underline) underline[0] = '_';
                 uint64_t inst = (uint64_t)value;
                 *chr = oldChar;
 
+                ArrayList operands = {0};
+                extractInstOperands(chr + 1, &operands);
+                if (operands.size == 0) goto freeoperands;
+
+                for (int i = 0; i < operands.size; i++) {
+                    ArrayBuffer string = {0};
+                    char* old;
+                    parseInstOperand(old = operands.elements[i], asmSource, false, &string);
+                    ArrayBuffer_put(&string, '\0');
+                    operands.elements[i] = string.buffer;
+                    free(old);
+                }
+
+                char* dst = operands.elements[0];
+                char** src = (char**)(operands.elements + (operands.size > 1 ? 1 : 0));
+
+                char dstMask[6] = {0};
+                char* dstType = getOperandTypeInfo(dst, dstMask + 1, NULL);
+                if (dstType) {
+                    dstMask[0] = '.';
+                }
+                else dstType = "vec4";
+
+                checkSourceSwizzle(&operands);
+
+#define APPEND_SCALAR_OP(op) ArrayBuffer_putString(shaderCode, "%s = %s(%s%s);\n", dst, op, src[0], dstMask)
+#define APPEND_ARITH_OP(op) ArrayBuffer_putString(shaderCode, "%s = (%s %c %s)%s;\n", dst, src[0], op, src[1], dstMask)
+
                 switch (inst) {
-                    case INST_ADD:
-                    case INST_SUB:
-                    case INST_MUL:
-                    case INST_ARL:
-                    case INST_MOV: {
-                        ArrayList operands = {0};
-                        extractInstOperands(chr + 1, &operands);
-
-                        char operator = '\0';
-                        switch (inst) {
-                            case INST_ADD:
-                                operator = '+';
-                                break;
-                            case INST_SUB:
-                                operator = '-';
-                                break;
-                            case INST_MUL:
-                                operator = '*';
-                                break;
-                        }
-
-                        char* outputType = NULL;
-                        for (int i = 0; i < operands.size; i++) {
-                            char* operand = operands.elements[i];
-                            if (i == 0) {
-                                outputType = getOperandVectorType(operand);
-                            }
-                            else if (i == 1) {
-                                if (outputType) {
-                                    ArrayBuffer_putString(shaderCode, " = %s(", outputType);
-                                }
-                                else ArrayBuffer_putString(shaderCode, " = ");
-                            }
-                            else if (i > 1) {
-                                ArrayBuffer_putString(shaderCode, " %c ", operator);
-                            }
-                            parseInstOperand(operand, asmSource, shaderCode);
-                        }
-
-                        ArrayList_free(&operands, true);
-                        ArrayBuffer_putString(shaderCode, outputType ? ");\n" : ";\n");
-                        break;
-                    }
                     case INST_ABS:
-                    case INST_FLR:
-                    case INST_FRC: {
-                        ArrayList operands = {0};
-                        extractInstOperands(chr + 1, &operands);
-
-                        char* funcName = NULL;
-                        switch (inst) {
-                            case INST_ABS:
-                                funcName = "abs";
-                                break;
-                            case INST_FLR:
-                                funcName = "floor";
-                                break;
-                            case INST_FRC:
-                                funcName = "frac";
-                                break;
-                        }
-
-                        for (int i = 0; i < operands.size; i++) {
-                            char* operand = operands.elements[i];
-                            if (i == 1) ArrayBuffer_putString(shaderCode, " = %s(", funcName);
-                            parseInstOperand(operand, asmSource, shaderCode);
-                        }
-
-                        ArrayList_free(&operands, true);
-                        ArrayBuffer_putString(shaderCode, ");\n");
+                        APPEND_SCALAR_OP("abs");
                         break;
-                    }
-                    case INST_TEX: {
-                        ArrayList operands = {0};
-                        extractInstOperands(chr + 1, &operands);
+                    case INST_ADD:
+                        APPEND_ARITH_OP('+');
+                        break;
+                    case INST_ARL:
+                        ArrayBuffer_putString(shaderCode, "%s = ivec4(floor(%s))%s;\n", dst, src[0], dstMask);
+                        break;
+                    case INST_CMP:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(mix(%s, %s, lessThan(%s, vec4(0.0))))%s;\n", dst, src[2], src[1], src[0], dstMask);
+                        break;
+                    case INST_COS:
+                        APPEND_SCALAR_OP("cos");
+                        break;
+                    case INST_DP3:
+                        ArrayBuffer_putString(shaderCode, "%s = %s(dot(vec3(%s), vec3(%s)));\n", dst, dstType, src[0], src[1]);
+                        break;
+                    case INST_DP4:
+                        ArrayBuffer_putString(shaderCode, "%s = %s(dot(%s, %s));\n", dst, dstType, src[0], src[1]);
+                        break;
+                    case INST_DPH:
+                        ArrayBuffer_putString(shaderCode, "%s = %s(dot(vec4(vec3(%s), 1.0), %s));\n", dst, dstType, src[0], src[1]);
+                        break;
+                    case INST_DST:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(1.0, %s.y * %s.y, %s.z, %s.w);\n", dst, src[0], src[1], src[0], src[1]);
+                        break;
+                    case INST_EX2:
+                        APPEND_SCALAR_OP("exp2");
+                        break;
+                    case INST_EXP:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(exp2(floor(%s.x)), fract(%s.x), exp2(%s.x), 1.0);\n", dst, src[0], src[1], src[0]);
+                        break;
+                    case INST_FLR:
+                        APPEND_SCALAR_OP("floor");
+                        break;
+                    case INST_FRC:
+                        APPEND_SCALAR_OP("fract");
+                        break;
+                    case INST_KIL:
+                        ArrayBuffer_putString(shaderCode, "if (any(lessThan(%s, vec4(0.0)))) discard;\n", src[0]);
+                        break;
+                    case INST_LG2:
+                        APPEND_SCALAR_OP("log2");
+                        break;
+                    case INST_LIT:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(1.0, max(%s.x, 0.0), step(0.0, %s.x) * pow(max(%s.y, 0.0), clamp(%s.w, -128.0, 128.0)), 1.0);\n", dst, src[0], src[0], src[0], src[0]);
+                        break;
+                    case INST_LOG:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(pow(2.0, floor(log2(abs(%s.x)))), fract(log2(abs(%s.x))), log2(abs(%s.x)), 1.0);\n", dst, src[0], src[0], src[0]);
+                        break;
+                    case INST_LRP:
+                        ArrayBuffer_putString(shaderCode, "%s = mix(%s, %s, %s)%s;\n", dst, src[0], src[1], src[2], dstMask);
+                        break;
+                    case INST_MAD:
+                        ArrayBuffer_putString(shaderCode, "%s = (%s * %s + %s)%s;\n", dst, src[0], src[1], src[2], dstMask);
+                        break;
+                    case INST_MAX:
+                        ArrayBuffer_putString(shaderCode, "%s = max(%s, %s)%s;\n", dst, src[0], src[1], dstMask);
+                        break;
+                    case INST_MIN:
+                        ArrayBuffer_putString(shaderCode, "%s = min(%s, %s)%s;\n", dst, src[0], src[1], dstMask);
+                        break;
+                    case INST_MOV:
+                        ArrayBuffer_putString(shaderCode, "%s = %s%s;\n", dst, src[0], dstMask);
+                        break;
+                    case INST_MUL:
+                        APPEND_ARITH_OP('*');
+                        break;
+                    case INST_POW:
+                        ArrayBuffer_putString(shaderCode, "%s = %s(pow(%s, %s));\n", dst, dstType, src[0], src[1]);
+                        break;
+                    case INST_RCP:
+                        ArrayBuffer_putString(shaderCode, "%s = %s(1.0 / %s);\n", dst, dstType, src[0]);
+                        break;
+                    case INST_RSQ:
+                        ArrayBuffer_putString(shaderCode, "%s = %s(inversesqrt(%s));\n", dst, dstType, src[0]);
+                        break;
+                    case INST_SCS:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(cos(%s.x), sin(%s.x), 0.0, 0.0);\n", dst, src[0], src[0]);
+                        break;
+                    case INST_SGE:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(greaterThanEqual(%s, %s))%s;\n", dst, src[0], src[0], dstMask);
+                        break;
+                    case INST_SIN:
+                        APPEND_SCALAR_OP("sin");
+                        break;
+                    case INST_SLT:
+                        ArrayBuffer_putString(shaderCode, "%s = vec4(lessThan(%s, %s))%s;\n", dst, src[0], src[0], dstMask);
+                        break;
+                    case INST_SUB:
+                        APPEND_ARITH_OP('-');
+                        break;
+                    case INST_TEX:
+                    case INST_TXP: {
+                        int slot = 0;
+                        sscanf(src[1], "gd_Texture%d", &slot);
+                        asmSource->samplerTypes[slot] = 0;
 
-                        if (operands.size == 4) {
-                            parseInstOperand(operands.elements[0], asmSource, shaderCode);
-                            ArrayBuffer_putString(shaderCode, " = texture(");
-                            parseInstOperand(operands.elements[2], asmSource, shaderCode);
-                            ArrayBuffer_putString(shaderCode, ", ");
-                            parseInstOperand(operands.elements[1], asmSource, shaderCode);
-                            ArrayBuffer_putString(shaderCode, ".xy);\n");
+                        if (strcmp(src[2], "1D") == 0 ||
+                            strcmp(src[2], "2D") == 0) {
+                            asmSource->samplerTypes[slot] = 2;
+                        }
+                        else if (strcmp(src[2], "3D") == 0) {
+                            asmSource->samplerTypes[slot] = 3;
+                        }
+                        else if (strcmp(src[2], "CUBE") == 0) {
+                            asmSource->samplerTypes[slot] = 4;
                         }
 
-                        ArrayList_free(&operands, true);
+                        if (inst == INST_TXP) {
+                            ArrayBuffer_putString(shaderCode, "%s = textureProj(%s, %s, gd_TexEnv%d.lodBias)%s;\n", dst, src[1], src[0], slot, dstMask);
+                        }
+                        else {
+                            char* components = asmSource->samplerTypes[slot] == 2 ? "xy" : "xyz";
+                            ArrayBuffer_putString(shaderCode, "%s = texture(%s, %s.%s, gd_TexEnv%d.lodBias)%s;\n", dst, src[1], src[0], components, slot, dstMask);
+                        }
                         break;
                     }
                     default:
@@ -409,8 +670,19 @@ static void iterateASMLine(char* line, ArrayMap* instructionMap, ASMSource* asmS
                         println("gladio: unimplemented asm instruction %s %p", word, value);
                         break;
                 }
+
+                if (saturate == 1) {
+                    ArrayBuffer_putString(shaderCode, "%s = clamp(%s, 0.0, 1.0);\n", dst, dst);
+                }
+                else if (saturate == 2) {
+                    ArrayBuffer_putString(shaderCode, "%s = clamp(%s, -1.0, 1.0);\n", dst, dst);
+                }
+
+                freeoperands:
+                ArrayList_free(&operands, true);
             }
 
+            UNMARK_END_LINE(chr + 1);
             *chr = oldChar;
             wordStart = -1;
 
@@ -420,50 +692,109 @@ static void iterateASMLine(char* line, ArrayMap* instructionMap, ASMSource* asmS
         if (*chr == '\0') break;
         chr++;
     }
+
+    free(asmString);
+}
+
+static void injectProgramParameterVariable(ASMSource* asmSource, char uniformType, ArrayBuffer* headCode) {
+    ARBVariable* variable = calloc(1, sizeof(ARBVariable));
+    variable->type = TYPE_QUALIFIER_PARAM;
+
+    if (uniformType == ARB_UNIFORM_TYPE_PROGRAM_LOCAL) {
+        variable->name = strdup("gd_ProgramLocal");
+        variable->arraySize = asmSource->programLocalArraySize;
+    }
+    else if (uniformType == ARB_UNIFORM_TYPE_PROGRAM_ENV) {
+        variable->name = strdup("gd_ProgramEnv");
+        variable->arraySize = asmSource->programEnvArraySize;
+    }
+
+    for (int i = 0; i < variable->arraySize; i++) {
+        ARBUniform* uniform = calloc(1, sizeof(ARBUniform));
+        uniform->location = -1;
+        uniform->type = uniformType;
+        uniform->index = i;
+        ArrayList_add(&variable->uniforms, uniform);
+    }
+    ArrayMap_put(&asmSource->variables, variable->name, variable);
+
+    ArrayBuffer_putString(headCode, "uniform vec4 %s%d[%d];\n", variable->name, indexOfGLTarget(asmSource->type), variable->arraySize);
 }
 
 static void convertASMSource(GLenum type, ASMSource* asmSource, ArrayBuffer* shaderCode) {
-    bool codeStarted = false;
     ArrayMap instructionMap = {0};
     getInstructionMap(&instructionMap);
 
-    int maxProgramLocalParams = 0;
-    int maxProgramEnvParams = 0;
-    ShaderConverter_getProgramiv(type, GL_MAX_PROGRAM_LOCAL_PARAMETERS_ARB, &maxProgramLocalParams);
-    ShaderConverter_getProgramiv(type, GL_MAX_PROGRAM_ENV_PARAMETERS_ARB, &maxProgramEnvParams);
-
-    ArrayBuffer_putString(shaderCode, "uniform vec4 gd_ProgramEnv[%d];\n", maxProgramEnvParams);
-    ArrayBuffer_putString(shaderCode, "uniform vec4 gd_ProgramLocal[%d];\n", maxProgramLocalParams);
+    asmSource->type = type;
     ArrayBuffer_putString(shaderCode, "void main() {\n");
 
-    FOREACH_LINE(asmSource->string, asmSource->length,
-        char* newLine = ltrim(line);
-        if (cstartswith("!!ARBvp1.0", newLine)) {
-            codeStarted = true;
-        }
-        else if (cstartswith("!!ARBfp1.0", newLine)) {
-            codeStarted = true;
-        }
-        else if (codeStarted && !cstartswith("#", newLine)) {
-            iterateASMLine(newLine, &instructionMap, asmSource, shaderCode);
-        }
-        else if (cstartswith("END", newLine)) {
-            codeStarted = false;
-        }
-    );
+    iterateASMCodeLines(&instructionMap, asmSource, shaderCode);
 
+    if (type == GL_VERTEX_PROGRAM_ARB) {
+        if (asmSource->options & ARB_OPTION_POSITION_INVARIANT) {
+            ArrayBuffer_putString(shaderCode, "gl_Position = gd_ModelViewProjectionMatrix * gd_Vertex;\n");
+        }
+    }
+    else if (type == GL_FRAGMENT_PROGRAM_ARB) {
+        ArrayBuffer_putString(shaderCode,
+            "#if GD_ALPHA_TEST\n"
+                "applyAlphaTest(gd_FragColor.a);\n"
+            "#endif\n"
+        );
+    }
     ArrayBuffer_putString(shaderCode, "}\n");
     ArrayBuffer_put(shaderCode, '\0');
+
+    ArrayBuffer headCode = {0};
+    for (int i = 0; i < asmSource->variables.size; i++) {
+        ARBVariable* variable = asmSource->variables.entries[i].value;
+        if (variable->type == TYPE_QUALIFIER_PARAM) {
+            if (variable->arraySize > 0) {
+                ArrayBuffer_putString(&headCode, "uniform vec4 %s%u[%d];\n", variable->name, indexOfGLTarget(type), variable->arraySize);
+            }
+            else ArrayBuffer_putString(&headCode, "uniform vec4 %s%u;\n", variable->name, indexOfGLTarget(type));
+        }
+    }
+
+    if (asmSource->genericAttribs.size > 0) {
+        for (int i = 0; i < asmSource->genericAttribs.size; i++) {
+            ArrayBuffer_putString(&headCode, "in vec4 gd_GenericAttrib%d;\n", asmSource->genericAttribs.values[i]);
+        }
+        IntArray_clear(&asmSource->genericAttribs);
+    }
+
+    if (asmSource->programLocalArraySize > 0) {
+        injectProgramParameterVariable(asmSource, ARB_UNIFORM_TYPE_PROGRAM_LOCAL, &headCode);
+    }
+
+    if (asmSource->programEnvArraySize > 0) {
+        injectProgramParameterVariable(asmSource, ARB_UNIFORM_TYPE_PROGRAM_ENV, &headCode);
+    }
+
+    if (headCode.size > 0) {
+        ArrayBuffer_putString(&headCode, shaderCode->buffer);
+        ArrayBuffer_put(&headCode, '\0');
+        ArrayBuffer_free(shaderCode);
+        shaderCode->buffer = headCode.buffer;
+        shaderCode->size = shaderCode->capacity = headCode.size;
+    }
 }
 
-ARBProgram* ARBProgram_create() {
-    GLX_CONTEXT_LOCK();
+static ARBProgram* createNamedARBProgram(GLuint id) {
+    if (id >= maxProgramId) maxProgramId = id + 1;
     ARBProgram* program = calloc(1, sizeof(ARBProgram));
-    program->id = maxProgramId++;
-    program->threadId = currentThreadId();
+    program->id = id;
+    program->contextId = currentRenderer->contextId;
     SparseArray_put(currentRenderer->clientState.arbPrograms, program->id, program);
-    GLX_CONTEXT_UNLOCK();
     return program;
+}
+
+GLuint ARBProgram_create() {
+    GLX_CONTEXT_LOCK();
+    GLuint id = maxProgramId;
+    createNamedARBProgram(id);
+    GLX_CONTEXT_UNLOCK();
+    return id;
 }
 
 ARBProgram* ARBProgram_get(GLuint programId) {
@@ -479,8 +810,11 @@ ARBProgram* ARBProgram_getBound(GLenum target) {
 }
 
 void ARBProgram_bind(GLenum target, GLuint programId) {
+    ARBProgram* program = NULL;
+    if (programId == 0) goto end;
     GLX_CONTEXT_LOCK();
-    ARBProgram* program = SparseArray_get(currentRenderer->clientState.arbPrograms, programId);
+    program = SparseArray_get(currentRenderer->clientState.arbPrograms, programId);
+    if (!program) program = createNamedARBProgram(programId);
     GLX_CONTEXT_UNLOCK();
 
     if (program) {
@@ -494,6 +828,7 @@ void ARBProgram_bind(GLenum target, GLuint programId) {
         }
     }
 
+end:
     currentRenderer->clientState.arbProgram[indexOfGLTarget(target)] = program;
 }
 
@@ -501,15 +836,48 @@ void ARBProgram_setSource(ARBProgram* program, GLenum format, char* string, GLui
     if (!program || format != GL_PROGRAM_FORMAT_ASCII_ARB) return;
 
     ASMSource asmSource = {0};
-    asmSource.string = string;
-    asmSource.length = length;
+    asmSource.string = malloc(length + 1);
+    memcpy(asmSource.string, string, length);
+    asmSource.string[length] = '\0';
 
     ArrayBuffer shaderCode = {0};
     convertASMSource(program->type, &asmSource, &shaderCode);
     program->shaderCode = shaderCode.buffer;
-    program->asmSource = strdup(string);
+    program->asmSource = asmSource.string;
 
-    ArrayMap_free(&asmSource.variables, true, false);
+    memcpy(program->samplerTypes, asmSource.samplerTypes, sizeof(program->samplerTypes));
+
+    uint8_t numTextures = 0;
+    for (int i = 0; i < MAX_TEXTURES; i++) if (asmSource.samplerTypes[i] > 0) numTextures++;
+    program->numTextures = MAX(numTextures, asmSource.maxTexCoords);
+
+    for (int i = 0; i < asmSource.variables.size; i++) {
+        ARBVariable* variable = asmSource.variables.entries[i].value;
+        if (variable->type == TYPE_QUALIFIER_PARAM) {
+            ArrayList_add(&program->variables, variable);
+        }
+        else {
+            MEMFREE(variable->name);
+            MEMFREE(variable->value);
+            free(variable);
+        }
+    }
+
+    ArrayMap_free(&asmSource.variables, false, false);
+}
+
+static void destroyARBProgram(ARBProgram* program) {
+    MEMFREE(program->shaderCode);
+    MEMFREE(program->asmSource);
+
+    for (int i = 0; i < program->variables.size; i++) {
+        ARBVariable* variable = program->variables.elements[i];
+        ArrayList_free(&variable->uniforms, true);
+        MEMFREE(variable->name);
+        free(variable);
+    }
+
+    free(program);
 }
 
 void ARBProgram_delete(GLuint programId) {
@@ -519,11 +887,7 @@ void ARBProgram_delete(GLuint programId) {
 
     if (program) {
         if (program->shaderId > 0) ShaderConverter_deleteShader(program->shaderId);
-        SparseArray_free(&program->envParams, true);
-        SparseArray_free(&program->localParams, true);
-        MEMFREE(program->shaderCode);
-        MEMFREE(program->asmSource);
-        free(program);
+        destroyARBProgram(program);
 
         GLX_CONTEXT_LOCK();
         SparseArray_remove(currentRenderer->clientState.arbPrograms, programId);
@@ -531,23 +895,28 @@ void ARBProgram_delete(GLuint programId) {
     }
 }
 
+static void setUniformValueAt(ARBProgram* program, char type, int index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    for (int i = 0, j; i < program->variables.size; i++) {
+        ARBVariable* variable = program->variables.elements[i];
+        for (j = 0; j < variable->uniforms.size; j++) {
+            ARBUniform* uniform = variable->uniforms.elements[j];
+            if (uniform->type == type && uniform->index == index) {
+                uniform->value[0] = x;
+                uniform->value[1] = y;
+                uniform->value[2] = z;
+                uniform->value[3] = w;
+            }
+        }
+    }
+}
+
 void ARBProgram_setEnvParameter(GLenum target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
     GLX_CONTEXT_LOCK();
-    int threadId = currentThreadId();
-    SparseArray* arbPrograms = currentRenderer->clientState.arbPrograms;
-    for (int i = 0; i < arbPrograms->size; i++) {
-        ARBProgram* program = arbPrograms->entries[i].value;
-        if (program->threadId == threadId && program->type == target) {
-            float* vector = SparseArray_get(&program->envParams, index);
-            if (!vector) {
-                vector = malloc(4 * sizeof(float));
-                SparseArray_put(&program->envParams, index, vector);
-            }
-
-            vector[0] = x;
-            vector[1] = y;
-            vector[2] = z;
-            vector[3] = w;
+    SparseArray* programs = currentRenderer->clientState.arbPrograms;
+    for (int i = 0; i < programs->size; i++) {
+        ARBProgram* program = programs->entries[i].value;
+        if (program->contextId == currentRenderer->contextId && program->type == target) {
+            setUniformValueAt(program, ARB_UNIFORM_TYPE_PROGRAM_ENV, index, x, y, z, w);
         }
     }
     GLX_CONTEXT_UNLOCK();
@@ -555,27 +924,19 @@ void ARBProgram_setEnvParameter(GLenum target, GLuint index, GLfloat x, GLfloat 
 
 void ARBProgram_setLocalParameter(ARBProgram* program, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
     if (!program) return;
-    float* vector = SparseArray_get(&program->localParams, index);
-    if (!vector) {
-        vector = malloc(4 * sizeof(float));
-        SparseArray_put(&program->localParams, index, vector);
-    }
-
-    vector[0] = x;
-    vector[1] = y;
-    vector[2] = z;
-    vector[3] = w;
+    setUniformValueAt(program, ARB_UNIFORM_TYPE_PROGRAM_LOCAL, index, x, y, z, w);
 }
 
 void ARBProgram_onDestroy(GLClientState* clientState) {
-    SparseArray* arbPrograms = clientState->arbPrograms;
-    for (int i = arbPrograms->size-1; i >= 0; i--) {
-        ARBProgram* program = arbPrograms->entries[i].value;
-        SparseArray_free(&program->envParams, true);
-        SparseArray_free(&program->localParams, true);
-        MEMFREE(program->shaderCode);
-        MEMFREE(program->asmSource);
-        free(program);
-        SparseArray_removeAt(arbPrograms, i);
+    SparseArray* programs = clientState->arbPrograms;
+    for (int i = programs->size-1; i >= 0; i--) {
+        ARBProgram* program = programs->entries[i].value;
+        destroyARBProgram(program);
+        SparseArray_removeAt(programs, i);
     }
+}
+
+bool ARBProgram_isActive(GLenum target) {
+    uint8_t index = indexOfGLTarget(target);
+    return currentRenderer->state.enabledARBPrograms[index] && currentRenderer->clientState.arbProgram[index];
 }

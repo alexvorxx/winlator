@@ -54,21 +54,21 @@ typedef struct ShaderMaterial {
         int attributes[VERTEX_ATTRIB_COUNT];
         int projectionMatrix;
         int modelViewMatrix;
+        int modelViewProjectionMatrix;
         int textureMatrix;
         int alphaTest;
         int useTexture;
-        int texture[MAX_TEXCOORDS];
-        int texEnv[MAX_TEXCOORDS][6];
+        int texture[MAX_TEXTURES];
+        int texEnv[MAX_TEXTURES][7];
         int point[7];
         int fog[5];
 
         int lights[MAX_LIGHTS][7];
         int numLights;
+        int lightModel[3];
+        int colorMaterial;
 
-        int materials[2][4];
-
-        SparseArray programEnv;
-        SparseArray programLocal;
+        int materials[2][5];
     } location;
 } ShaderMaterial;
 

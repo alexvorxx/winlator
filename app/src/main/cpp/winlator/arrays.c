@@ -226,10 +226,13 @@ void IntArray_sort(IntArray* intArray) {
     if (intArray) qsort(intArray->values, intArray->size, sizeof(int), intCompare);
 }
 
+int IntArray_indexOf(IntArray* intArray, int value) {
+    for (int i = 0; i < intArray->size; i++) if (intArray->values[i] == value) return i;
+    return -1;
+}
+
 int ArrayList_indexOf(ArrayList* arrayList, void* element) {
-    for (int i = 0; i < arrayList->size; i++) {
-        if (arrayList->elements[i] == element) return i;
-    }
+    for (int i = 0; i < arrayList->size; i++) if (arrayList->elements[i] == element) return i;
     return -1;
 }
 
@@ -391,10 +394,11 @@ void ArrayMap_free(ArrayMap* arrayMap, bool freeKeys, bool freeValues) {
     arrayMap->capacity = 0;
 }
 
-#define SPARSEARRAY_BINARY_SEARCH(sparseArray, key) \
+#define SPARSEARRAY_BINARY_SEARCH(sparseArray, key, type) \
     int lo = 0; \
-    int hi = sparseArray->size - 1; \
-    int mid, midVal; \
+    int hi = sparseArray->size - 1;  \
+    int mid; \
+    type midVal; \
 \
     while (lo <= hi) { \
         mid = (lo + hi) >> 1; \
@@ -428,9 +432,32 @@ void ArrayMap_free(ArrayMap* arrayMap, bool freeKeys, bool freeValues) {
     sparseArray->entries[index].value = value; \
     sparseArray->size++
 
+#define SPARSEARRAY_REMOVE_AT(className, sparseArray, index) \
+    if (index >= sparseArray->size) return NULL; \
+    void* oldValue = sparseArray->entries[index].value; \
+    memmove(sparseArray->entries + index, sparseArray->entries + index + 1, (sparseArray->size - (index + 1)) * sizeof(className##_Entry)); \
+    sparseArray->size--; \
+    sparseArray->entries[sparseArray->size].key = 0; \
+    sparseArray->entries[sparseArray->size].value = NULL; \
+    return oldValue
+
+#define SPARSEARRAY_FREE(sparseArray, freeValues) \
+    if (sparseArray->entries) { \
+        if (freeValues) { \
+            for (int i = 0; i < sparseArray->capacity; i++) { \
+                if (sparseArray->entries[i].value) free(sparseArray->entries[i].value); \
+            } \
+        } \
+        free(sparseArray->entries); \
+        sparseArray->entries = NULL; \
+    } \
+\
+    sparseArray->size = 0; \
+    sparseArray->capacity = 0;
+
 int SparseArray_indexOfKey(SparseArray* sparseArray, int key) {
     if (!sparseArray->entries) return -1;
-    SPARSEARRAY_BINARY_SEARCH(sparseArray, key);
+    SPARSEARRAY_BINARY_SEARCH(sparseArray, key, int);
 }
 
 void SparseArray_put(SparseArray* sparseArray, int key, void* value) {
@@ -443,13 +470,7 @@ void* SparseArray_get(SparseArray* sparseArray, int key) {
 }
 
 void* SparseArray_removeAt(SparseArray* sparseArray, int index) {
-    if (index >= sparseArray->size) return NULL;
-    void* oldValue = sparseArray->entries[index].value;
-    memmove(sparseArray->entries + index, sparseArray->entries + index + 1, (sparseArray->size - (index + 1)) * sizeof(SparseArray_Entry));
-    sparseArray->size--;
-    sparseArray->entries[sparseArray->size].key = 0;
-    sparseArray->entries[sparseArray->size].value = NULL;
-    return oldValue;
+    SPARSEARRAY_REMOVE_AT(SparseArray, sparseArray, index);
 }
 
 void* SparseArray_remove(SparseArray* sparseArray, int key) {
@@ -458,23 +479,12 @@ void* SparseArray_remove(SparseArray* sparseArray, int key) {
 }
 
 void SparseArray_free(SparseArray* sparseArray, bool freeValues) {
-    if (sparseArray->entries) {
-        if (freeValues) {
-            for (int i = 0; i < sparseArray->capacity; i++) {
-                if (sparseArray->entries[i].value) free(sparseArray->entries[i].value);
-            }
-        }
-        free(sparseArray->entries);
-        sparseArray->entries = NULL;
-    }
-
-    sparseArray->size = 0;
-    sparseArray->capacity = 0;
+    SPARSEARRAY_FREE(sparseArray, freeValues);
 }
 
 int SparseIntArray_indexOfKey(SparseIntArray* sparseArray, int key) {
     if (!sparseArray->entries) return -1;
-    SPARSEARRAY_BINARY_SEARCH(sparseArray, key);
+    SPARSEARRAY_BINARY_SEARCH(sparseArray, key, int);
 }
 
 void SparseIntArray_put(SparseIntArray* sparseArray, int key, int value) {
@@ -507,6 +517,33 @@ void SparseIntArray_free(SparseIntArray* sparseArray) {
 
     sparseArray->size = 0;
     sparseArray->capacity = 0;
+}
+
+int SparseArray64_indexOfKey(SparseArray64* sparseArray, int64_t key) {
+    if (!sparseArray->entries) return -1;
+    SPARSEARRAY_BINARY_SEARCH(sparseArray, key, int64_t);
+}
+
+void SparseArray64_put(SparseArray64* sparseArray, int64_t key, void* value) {
+    SPARSEARRAY_PUT(SparseArray64, sparseArray, key, value);
+}
+
+void* SparseArray64_get(SparseArray64* sparseArray, int64_t key) {
+    int index = SparseArray64_indexOfKey(sparseArray, key);
+    return index >= 0 ? sparseArray->entries[index].value : NULL;
+}
+
+void* SparseArray64_removeAt(SparseArray64* sparseArray, int index) {
+    SPARSEARRAY_REMOVE_AT(SparseArray64, sparseArray, index);
+}
+
+void* SparseArray64_remove(SparseArray64* sparseArray, int64_t key) {
+    int index = SparseArray64_indexOfKey(sparseArray, key);
+    return index >= 0 ? SparseArray64_removeAt(sparseArray, index) : NULL;
+}
+
+void SparseArray64_free(SparseArray64* sparseArray, bool freeValues) {
+    SPARSEARRAY_FREE(sparseArray, freeValues);
 }
 
 static void ArrayDeque_doubleCapacity(ArrayDeque* arrayDeque) {
@@ -604,4 +641,65 @@ void ArrayDeque_free(ArrayDeque* arrayDeque, bool freeValues) {
     arrayDeque->head = 0;
     arrayDeque->tail = 0;
     arrayDeque->size = 0;
+}
+
+int ArraySet_indexOf(ArraySet* arraySet, void* value) {
+    if (!arraySet->values) return -1;
+    const uint64_t key = (uint64_t)value;
+    int lo = 0, hi = arraySet->size - 1;
+
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        uint64_t midKey = (uint64_t)arraySet->values[mid];
+
+        if (midKey < key) lo = mid + 1;
+        else if (midKey > key) hi = mid - 1;
+        else return mid;
+    }
+    return ~lo;
+}
+
+void ArraySet_put(ArraySet* arraySet, void* value) {
+    int index = ArraySet_indexOf(arraySet, value);
+    if (index >= 0) {
+        arraySet->values[index] = value;
+        return;
+    }
+
+    index = ~index;
+    ENSURE_ARRAY_CAPACITY(arraySet->size + 1, arraySet->capacity, arraySet->values, sizeof(void*));
+
+    if (index < arraySet->size) {
+        memmove(arraySet->values + index + 1, arraySet->values + index, (arraySet->size - index) * sizeof(void*));
+    }
+
+    arraySet->values[index] = value;
+    arraySet->size++;
+}
+
+void ArraySet_removeAt(ArraySet* arraySet, int index) {
+    if (index < 0 || index >= arraySet->size) return;
+    memmove(arraySet->values + index, arraySet->values + index + 1, (arraySet->size - (index + 1)) * sizeof(void*));
+    arraySet->size--;
+    arraySet->values[arraySet->size] = NULL;
+}
+
+void ArraySet_remove(ArraySet* arraySet, void* value) {
+    int index = ArraySet_indexOf(arraySet, value);
+    ArraySet_removeAt(arraySet, index);
+}
+
+void ArraySet_free(ArraySet* arraySet, bool freeValues) {
+    if (arraySet->values) {
+        if (freeValues) {
+            for (int i = 0; i < arraySet->capacity; i++) {
+                if (arraySet->values[i]) free(arraySet->values[i]);
+            }
+        }
+        free(arraySet->values);
+        arraySet->values = NULL;
+    }
+
+    arraySet->size = 0;
+    arraySet->capacity = 0;
 }

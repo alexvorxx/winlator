@@ -293,6 +293,8 @@
     <string name="resource_memory_type" translatable="false">Resource Memory Type</string>
     <string name="vortek_render_version" translatable="false">Render version</string>
     <string name="vortek_driver_version" translatable="false">Driver version</string>
+    <string name="async_pipeline_creation" translatable="false">Async pipeline creation</string>
+    <string name="zero_no_limit" translatable="false">0 (No limit)</string>
     <string name="box64_rc_file">Box64 RCFile</string>
     <string name="filter">Filter</string>
     <string name="all">All</string>

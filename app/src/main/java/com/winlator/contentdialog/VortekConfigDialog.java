@@ -3,6 +3,7 @@ package com.winlator.contentdialog;
 import android.content.Context;
 import android.view.View;
 import android.widget.ArrayAdapter;
+import android.widget.CheckBox;
 import android.widget.Spinner;
 
 import com.winlator.R;
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 
 public class VortekConfigDialog extends ContentDialog {
+    public static final GPUHelper.VkPresentMode DEFAULT_PRESENT_MODE = GPUHelper.VkPresentMode.MAILBOX;
     public static final String DEFAULT_VK_MAX_VERSION;
 
     static {
@@ -45,6 +47,9 @@ public class VortekConfigDialog extends ContentDialog {
         final Spinner SResourceMemoryType = findViewById(R.id.SResourceMemoryType);
         final Spinner SDriverVersion = findViewById(R.id.SDriverVersion);
         MultiSelectionComboBox multiSelectionComboBox = findViewById(R.id.CBExposedExtensions);
+        final Spinner sPresentMode = findViewById(R.id.SPresentMode);
+        final Spinner sFramerate = findViewById(R.id.SFramerate);
+        final CheckBox cbAsyncPipelineCreation = findViewById(R.id.CBAsyncPipelineCreation);
 
         AdrenotoolsManager adrenotoolsManager = new AdrenotoolsManager(context);
         ArrayList<String> installedDrivers = new ArrayList<>(Arrays.asList((new String[] { "System" })));
@@ -65,6 +70,9 @@ public class VortekConfigDialog extends ContentDialog {
         AppUtils.setSpinnerSelectionFromValue(SMaxDeviceMemory, config.get("maxDeviceMemory", String.valueOf(512)));
         AppUtils.setSpinnerSelectionFromValue(SImageCacheSize, config.get("imageCacheSize", String.valueOf(256)));
         SResourceMemoryType.setSelection(config.getInt("resourceMemoryType", 0));
+        sPresentMode.setSelection(config.getInt("presentMode", DEFAULT_PRESENT_MODE.ordinal()), false);
+        AppUtils.setSpinnerSelectionFromIdentifier(sFramerate, config.get("framerate", "0"));
+        cbAsyncPipelineCreation.setChecked(config.getBoolean("asyncPipelineCreation"));
 
         if (config.getInt("driverVersion", 0) < installedDrivers.size())
             SDriverVersion.setSelection(config.getInt("driverVersion", 0));
@@ -78,6 +86,9 @@ public class VortekConfigDialog extends ContentDialog {
             config.put("resourceMemoryType", SResourceMemoryType.getSelectedItemPosition());
             config.put("exposedDeviceExtensions", String.join("|", multiSelectionComboBox.getSelectedItems()));
             config.put("driverVersion", SDriverVersion.getSelectedItemPosition());
+            config.put("presentMode", sPresentMode.getSelectedItemPosition());
+            config.put("framerate", sFramerate.getSelectedItem().toString());
+            config.put("asyncPipelineCreation", cbAsyncPipelineCreation.isChecked());
 
             if (SDriverVersion.getSelectedItemPosition() == 0) {
                 config.put("libraryPath", "");
